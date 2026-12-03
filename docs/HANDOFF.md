@@ -1,5 +1,7 @@
 # Agent handoff: GeoDan
 
+> **Also superseded (2026-12-03): the analyzer reads data (a 240 Hz step log), not video; the recorder's video is only for memory levels and preview. See `DECISIONS.md` and `ANALYZER-PLAN.md`.**
+
 > **Superseded in part by [`DECISIONS.md`](./DECISIONS.md) (2026-12-03): difficulty is no longer calibrated from preset anchor levels (Stereo Madness, Jumper, Deadlocked, the Robtop 22). Anchor wording below is legacy.**
 
 Written 2026-12-02 for the next agent. Read this file, then `docs/ROADMAP.md`, then `docs/BUGLOG.md`. Those three are the source of truth; this file only says where things stand and what to do next.

@@ -8,14 +8,18 @@ A private Geode mod for Geometry Dash 2.2081 that rates levels on the osu!mania-
 | # | Stage | Job | Status |
 |---|---|---|---|
 | 1 | Statistical tools | Diagnostic tools: hitboxes, hitbox trail, player position, live trajectory | Built; hitboxes, trail and trajectory log are in the mod |
-| 2 | Level recorder | Records a level run with the tools on. Includes the simulator and the macro bot that plays the recorded simulation of the level | Recorder built; simulator and bot planned |
-| 3 | I/I Analyzer | Compares the player's input with the recording, block by block, and produces the evidence the Dan analyzer reads | Built, being reworked |
-| 4 | Dan analyzer | Turns that evidence into a Dan rank and the skillset and carry ratings | In progress |
+| 2 | Level recorder | Records the run as **data**: a 240 Hz physics-step log, level objects and predicted paths. Also keeps the video recording, now only for memory levels and preview. Includes the simulator and the macro bot that plays the recorded simulation | Video recorder built; step log, simulator and bot planned |
+| 3 | I/I Analyzer | Reads the step log and level objects and measures frame windows, timings and endurance. **No longer reads video.** | Being rebuilt from scratch |
+| 4 | Dan analyzer | Turns those measures into a Dan rank. Gmsd gives the overall difficulty, skillsets and carries | Planned |
+
+**Changed purpose (2026-12-03):** the level recorder is no longer the analyzer's input (video at 60 fps
+cannot resolve 240 Hz frame windows). The I/I Analyzer now reads data, not video. See
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Current focus: analyzing
 
 Difficulty is no longer calibrated from preset anchor levels (Stereo Madness, Jumper, Deadlocked and
-the rest). It is analysed strictly from **frame windows, timings and endurance** (high CPS, stamina).
+the rest). It is analysed strictly from **frame windows, timings and endurance** (high CPS, stamina), at a fixed 240 Hz.
 Skillsets and carries come from **Gmsd**. See [`docs/DECISIONS.md`](docs/DECISIONS.md) and
 [`docs/ANALYZER-PLAN.md`](docs/ANALYZER-PLAN.md).
 

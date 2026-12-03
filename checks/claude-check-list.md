@@ -4,6 +4,8 @@
 >
 > **Required:** Before project work or commit review, read [`README.md`](./README.md) and [`codex-check-list.md`](./codex-check-list.md) as well as this file.
 
+> **Direction change, read first (2026-12-03).** The analyzer is rebuilt from scratch and is data-based, not video-based. The level recorder now records a 240 Hz step log (video kept only for memory levels and preview); the I/I Analyzer reads data, not video; difficulty comes from frame windows, timings and endurance with no preset anchors; Gmsd gives skillsets, carries and the overall difficulty. Codex is no longer part of the project. Authority: `docs/DECISIONS.md`, plan: `docs/ANALYZER-PLAN.md`. Anything below that disagrees is legacy.
+
 ## Current status
 
 - **Status:** Active, paused for user decision on trajectory ownership.
