@@ -18,3 +18,11 @@
   `stepCount = max(1, delta * 240 / min(timewarp, 1))` and, per step, calls `processCommands(dt)` first,
   then `PlayerObject::update`, `checkCollisions`, `checkForEnd`. This fixed what a `steps.csv` row means
   (the state entering the step, with the input applied in that step).
+
+## GD-Decompiled-2-2 (https://github.com/GD-Decompiled-2-2), checked 2026-12-03
+
+- **`cpp`** ("Geometry Dash's source in C++", WTFPL, archived 2026-05-28): two source files, 89 lines in
+  total, last commit "add unfinished cocos wrapper" (2025-11-07). No physics. Nothing to use.
+- **`bindings`**: a fork of geode-sdk/bindings (addresses and signatures only, no source). Its newest
+  version folder is 2.2074; the mod targets 2.2081, which Geode's own bindings already cover. Nothing to use.
+- The organisation's other repositories are a website and an Android repository; not looked at.
