@@ -1,38 +1,49 @@
 # GeoDan
 
-Ranks Geometry Dash levels on the osu!mania dan scale.
+A private Geode mod for Geometry Dash 2.2081 that rates levels on the osu!mania-style dan scale
+(1st to 10th Dan, then alpha to kappa). Mod id: `bagelsssss.geodan`.
 
 ## Pipeline
 
-| Stage | Job | Status |
-|---|---|---|
-| Tools | Diagnostic overlays (hitboxes, trail) and the level recorder's tool set | Done |
-| Level recorder | Records the level to `video.mp4` with the tools on, matching the on-screen preview | Done |
-| Input/Image Analyzer (I/I Analyzer) | Compares the player's input with the preview video, block by block (100 blocks), and produces the evidence the dan analyzer reads | Planned |
-| Dan analyzer | Takes the I/I Analyzer results into the dan system and returns a dan rank | Planned |
-| Simulator (submod) | A robot that plays the level in place of human input. Trajectory prediction lives here, not in the tools mod | Planned |
+| # | Stage | Job | Status |
+|---|---|---|---|
+| 1 | Statistical tools | Diagnostic tools: hitboxes, hitbox trail, player position, live trajectory | Built; hitboxes, trail and trajectory log are in the mod |
+| 2 | Level recorder | Records a level run with the tools on. Includes the simulator and the macro bot that plays the recorded simulation of the level | Recorder built; simulator and bot planned |
+| 3 | I/I Analyzer | Compares the player's input with the recording, block by block, and produces the evidence the Dan analyzer reads | Built, being reworked |
+| 4 | Dan analyzer | Turns that evidence into a Dan rank and the skillset and carry ratings | In progress |
 
-Order: I/I Analyzer → test → dan analyzer → test → simulator. Once the simulator reproduces the manual results, its output replaces user input.
+## Current focus: analyzing
 
-The old repo, `GeoDan-deprecated`, is archived. Some of its code is being ported as each part is started.
+Difficulty is no longer calibrated from preset anchor levels (Stereo Madness, Jumper, Deadlocked and
+the rest). It is analysed strictly from **frame windows, timings and endurance** (high CPS, stamina).
+Skillsets and carries come from **Gmsd**. See [`docs/DECISIONS.md`](docs/DECISIONS.md) and
+[`docs/ANALYZER-PLAN.md`](docs/ANALYZER-PLAN.md).
 
-## Tools (`tools/`)
+## Layout
 
-Tools is being developed as a companion Geode mod. Its current implementation is a candidate on workflow-codex/trajectory-rebuild; the separate Level Recorder candidate is on workflow-codex/level-recorder. Neither candidate has been built and runtime-validated together or promoted into the user's main integration workspace.
+- `core/` portable C++ (no Geode dependency): models, parsers, scorers. Tested in plain `g++`.
+- `cli/` command-line front ends for the core.
+- `tests/` one test program per core header.
+- `tools/` the Geode mod (hub popup, tools panel, recorder, trajectory, badges in `tools/resources/`).
+- `docs/` roadmap, handoff, design notes, `BUGLOG.md`, owner decisions.
+- `checks/` the work log.
 
-Build (from `tools/`): `GEODE_SDK=<path to Geode SDK> geode build --platform windows --config RelWithDebInfo --ninja`
+## Build and test
 
-Contract tests: `g++ -std=c++20 -Wall -Wextra -Werror -Ishared tests/test_tools_contract.cpp -o /tmp/tc && /tmp/tc`
+Mod (from `tools/`): `GEODE_SDK=<path to Geode SDK> geode build --platform windows --config RelWithDebInfo --ninja`
+
+Core tests: `g++ -std=c++20 -Wall -Wextra -Werror -pthread -Icore -I. tests/test_X.cpp -o /tmp/x && /tmp/x`
+
+`BUILD.md` has the full steps. Mod code under `tools/src/` is only checked by building with the Geode SDK.
+
+## Branches
+
+`workflow-claude/master` is the working branch. Tested work is merged into `main`. Feature branches
+are named `workflow-claude/<topic>`.
 
 ## Status
 
-Nothing here has been run in game yet.
+The recorder and tools have been run on the owner's PC; the hub's analysis is not hooked up yet
+(the analyzers run outside the game). Dan values are not meaningful until the new analysis exists.
 
-
-## Agent branches and implementation workflow
-
-Agent implementation work is done on separate Git branches, not directly on `main`. For the current trajectory rebuild, Codex has a candidate branch named `workflow-codex/trajectory-rebuild`, created from the current `main` commit. Claude should use a separate candidate branch for its own trajectory work if/when that work begins.
-
-These remote branches are separate from the local working directories described below. Creating a remote branch does not create or modify a directory on the user's computer.
-
-The `main` branch is the shared project baseline and documentation record; it is not the place for experimental agent implementation. The user-approved integration checkout is `~/main-workflow`. Agent candidates must remain isolated until the user reviews and explicitly approves promotion into `~/main-workflow`. A candidate branch is not automatically accepted or part of the actual mod.
+The earlier repositories are `GeoDan-alpha` (history) and `GeoDan-deprecated` (archived).
