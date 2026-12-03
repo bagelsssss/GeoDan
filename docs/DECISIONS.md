@@ -3,6 +3,12 @@
 Newest first. The full roadmap rewrite is coming from the owner; until then this file is the
 authority where it disagrees with `ROADMAP.md`, `HANDOFF.md` or the design docs.
 
+## 2026-12-03: analyzer restarts from scratch
+
+- Physics rate for frame windows is **240 Hz** (fixed, not read from a recording).
+- Previous session data is ignored for now. The analyzing part is rebuilt from scratch.
+- The `alpha-branch` of the new repository was deleted by the owner.
+
 ## 2026-12-03: no preset difficulty anchors
 
 Level difficulty is **no longer calibrated from preset anchor levels** such as Stereo Madness,
