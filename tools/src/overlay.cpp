@@ -349,6 +349,14 @@ class $modify(GeoDanInputGameLayer, GJBaseGameLayer) {
             recorder->recordInput(down, button, isPlayer1);
     }
 
+    // One call per physics step. The game's own step runs first; the recorder then logs the
+    // players' state at that step (steps.csv). Hidden preview players must not be logged.
+    void processCommands(float dt) {
+        GJBaseGameLayer::processCommands(dt);
+        if (trajectory::isSimulating()) return;
+        if (auto* recorder = recorder_live::activeRecorder()) recorder->recordStep(this, dt);
+    }
+
     // Orbs are reported through playerTouchedRing. The recorder keeps only the
     // kinds it knows. Pads and portals are reported through GameObject below.
     void playerTouchedRing(PlayerObject* player, RingObject* object) {

@@ -70,7 +70,8 @@ is no longer needed.
 1. Remove the anchors and their tests (`dan_mapping`, `difficulty_model`, `case_scorer`, the anchor parts
    of `dan_scorer`, `dan_cli`, `dan_analyzer_model`); the remaining suites stay green.
 2. Physics-step log: portable writer and reader with tests, then the mod hook (cannot be compiled here;
-   marked fixed-untested until built on the owner's PC).
+   marked fixed-untested until built on the owner's PC). **Status:** the portable part is done and tested
+   (`core/step_log.hpp`, `tests/test_step_log.cpp`); the mod hook is written and waits for the owner's build.
 3. Window, timing and endurance measures as portable headers, tested on synthetic step logs (the cube
    test level, `docs/cube-test-level.md`, has known windows).
 4. New Dan scorer on those measures, fixed curve, `dan_cli` rewritten.

@@ -57,6 +57,11 @@ public:
     // session stops. Game thread only.
     void recordInput(bool down, int button, bool player1);
 
+    // Called once per physics step from GJBaseGameLayer::processCommands, after the game's own
+    // step. Appends one row per player to steps.csv (core/step_log.hpp). Does nothing when no
+    // session is running. Game thread only.
+    void recordStep(GJBaseGameLayer* layer, float dt);
+
     // Called when the player touches an object. Only orbs, pads and portals are
     // kept, and only once per contact (see core/recorder_state_log.hpp). Written
     // to touches.csv on stop.

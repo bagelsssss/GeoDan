@@ -18,6 +18,7 @@ using namespace geode::prelude;
 #include "core/recorder_geometry.hpp"
 #include "core/recorder_input_log.hpp"
 #include "core/recorder_state_log.hpp"
+#include "core/step_log.hpp"
 #include "core/recorder_unsupported_log.hpp"
 #include "core/recorder_model.hpp"
 #include "core/trajectory_log.hpp"
@@ -30,6 +31,7 @@ using namespace geode::prelude;
 namespace rec = geodan::core::recorder;
 namespace lvl = geodan::core::level;
 namespace tlog = geodan::core::trajlog;
+namespace slog = geodan::core::steplog;
 namespace capture = geodan::tools::capture;
 
 namespace geodan::tools::recorder_live {
@@ -95,6 +97,13 @@ struct LiveRecorder::Session {
     std::uint64_t trajectoryFrames = 0;   // frames with a prediction
     std::uint64_t trajectorySkipped = 0;  // frames the simulation could not run for
     std::uint64_t trajectoryRowsDropped = 0; // rows refused because the log is full
+    std::vector<slog::StepRow> steps;     // 240 Hz physics-step log, game thread only
+    std::uint64_t stepIndex = 0;          // next physics step number in this attempt
+    double stepTime = 0.0;                // seconds since the first logged step (sum of the steps' dt)
+    std::uint64_t stepRowsDropped = 0;    // rows refused because the log is full
+    bool heldP1 = false;                  // jump held, from the button handler
+    bool heldP2 = false;
+    bool deadSeen = false;                // player 1 died in this attempt
 };
 
 namespace {
@@ -205,6 +214,43 @@ void LiveRecorder::recordInput(bool down, int button, bool player1) {
     event.player1 = player1;
     // A full log drops the event and counts it; capture carries on.
     s.inputs.push(event);
+    // The step log's input column: button 1 is jump.
+    if (button == 1) (player1 ? s.heldP1 : s.heldP2) = down;
+}
+
+void LiveRecorder::recordStep(GJBaseGameLayer* layer, float dt) {
+    if (!m_session || !layer || !layer->m_player1) return;
+    auto& s = *m_session;
+    // About 55 minutes of one player, or half that with two. A longer session stops logging.
+    constexpr std::size_t kMaxStepRows = 600000;
+    const auto fill = [&](PlayerObject* player, int number, bool held, bool dead) {
+        if (s.steps.size() >= kMaxStepRows) {
+            ++s.stepRowsDropped;
+            return;
+        }
+        slog::StepRow row;
+        row.step = s.stepIndex;
+        row.attempt = 1;   // one attempt per session: the recorder stops on every restart
+        row.player = number;
+        row.time = s.stepTime;
+        row.dt = static_cast<double>(dt);
+        row.x = static_cast<double>(player->m_position.x);
+        row.y = static_cast<double>(player->m_position.y);
+        row.yVel = player->m_yVelocity;
+        row.mode = playerMode(player);
+        row.speed = slog::speedFromMultiplier(static_cast<double>(player->m_playerSpeed));
+        row.onGround = player->m_isOnGround;
+        row.upsideDown = player->m_isUpsideDown;
+        row.dead = dead;
+        row.held = held;
+        s.steps.push_back(row);
+    };
+    if (layer->m_player1->m_isDead) s.deadSeen = true;
+    fill(layer->m_player1, 1, s.heldP1, s.deadSeen);
+    if (layer->m_gameState.m_isDualMode && layer->m_player2)
+        fill(layer->m_player2, 2, s.heldP2, layer->m_player2->m_isDead);
+    s.stepTime += static_cast<double>(dt);
+    ++s.stepIndex;
 }
 
 void LiveRecorder::recordTouch(const void* object, int objectType, bool player1) {
@@ -390,6 +436,17 @@ void LiveRecorder::stop(const std::string& reason) {
         dropFile << rec::dropsCsv(drops);
         dropFile.close();
         if (dropFile.fail()) log::error("GeoDan recorder: could not write capture_drops.csv in {}", s.directory.string());
+    }
+    // steps.csv: the 240 Hz physics-step log. The text is large, so it is built in one go here, after
+    // capture has stopped, like the other logs.
+    {
+        std::ofstream out(s.directory / "steps.csv", std::ios::binary | std::ios::trunc);
+        out << slog::stepCsv(s.steps);
+        out.close();
+        if (out.fail()) log::error("GeoDan recorder: could not write steps.csv in {}", s.directory.string());
+        else log::info("GeoDan recorder: steps.csv has {} rows", s.steps.size());
+        if (s.stepRowsDropped > 0)
+            log::warn("GeoDan recorder: {} step rows dropped (log full)", s.stepRowsDropped);
     }
     // trajectory.csv exists only for sessions recorded with the setting on. A file that fails the
     // writer's own checks is not written at all, and the log says why.
