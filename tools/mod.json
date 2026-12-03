@@ -1,0 +1,64 @@
+{
+  "geode": "5.11.2",
+  "gd": {
+    "win": "2.2081",
+    "android": "2.2081",
+    "mac": "2.2081",
+    "ios": "2.2081"
+  },
+  "id": "bagelsssss.geodan",
+  "name": "GeoDan Tools",
+  "version": "v0.2.0",
+  "developer": "bagelsssss",
+  "dependencies": {
+    "eclipse.ffmpeg-api": {
+      "version": ">=2.0.0",
+      "importance": "required"
+    }
+  },
+  "description": "Debug tools for GeoDan: hitboxes, hitbox trail and level recorder. Diagnostic only; never changes collision or physics. Open the GeoDan button on the pause menu, then Tools, to switch them on.",
+  "settings": {
+    "hitboxes": {
+      "type": "bool",
+      "name": "Hitboxes",
+      "description": "Outline each object's own hitbox in gameplay.",
+      "default": false
+    },
+    "unclassified": {
+      "type": "bool",
+      "name": "Unclassified",
+      "description": "Also outline objects GeoDan cannot classify, in magenta.",
+      "default": false
+    },
+    "hitbox-trail": {
+      "type": "bool",
+      "name": "Hitbox trail",
+      "description": "Faded grey trail of the player's recent hitboxes.",
+      "default": false
+    },
+    "trajectory-preview": {
+      "type": "bool",
+      "name": "Trajectory preview",
+      "description": "Draws where the player goes if jump is held and if it is released, using hidden copies of the player (adapted from Eclipse Menu, EPL-2.0).",
+      "default": false
+    },
+    "trajectory-log": {
+      "type": "bool",
+      "name": "Trajectory log",
+      "description": "While the level recorder is on, also write trajectory.csv: where the player goes over the next steps if jump is held and if it is released, from hidden copies of the player. Not drawn in the video. Costs frame time; recordings may drop more frames.",
+      "default": false
+    },
+    "level-recorder": {
+      "type": "bool",
+      "name": "Level recorder",
+      "description": "Records the level, tools on, to a session folder.",
+      "default": false
+    },
+    "portrait-preview-test": {
+      "type": "bool",
+      "name": "Portrait capture preview (TEST)",
+      "description": "Temporary diagnostic: continuously renders the gameplay object layer into a 360x1080 black portrait target and previews it on-screen. No frames are saved. Disable after testing; may reduce performance.",
+      "default": false
+    }
+  }
+}
