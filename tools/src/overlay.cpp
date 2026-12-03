@@ -349,8 +349,9 @@ class $modify(GeoDanInputGameLayer, GJBaseGameLayer) {
             recorder->recordInput(down, button, isPlayer1);
     }
 
-    // One call per physics step. The game's own step runs first; the recorder then logs the
-    // players' state at that step (steps.csv). Hidden preview players must not be logged.
+    // One call per physics step. The game runs processCommands at the start of the step, before the
+    // players move, so this logs the state entering the step (steps.csv). Hidden preview players
+    // must not be logged.
     void processCommands(float dt) {
         GJBaseGameLayer::processCommands(dt);
         if (trajectory::isSimulating()) return;

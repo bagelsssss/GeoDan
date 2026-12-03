@@ -57,8 +57,9 @@ public:
     // session stops. Game thread only.
     void recordInput(bool down, int button, bool player1);
 
-    // Called once per physics step from GJBaseGameLayer::processCommands, after the game's own
-    // step. Appends one row per player to steps.csv (core/step_log.hpp). Does nothing when no
+    // Called once per physics step from GJBaseGameLayer::processCommands, which the game runs at the
+    // start of the step, before the players move. So each row is the state entering the step.
+    // Appends one row per player to steps.csv (core/step_log.hpp). Does nothing when no
     // session is running. Game thread only.
     void recordStep(GJBaseGameLayer* layer, float dt);
 

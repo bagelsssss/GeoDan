@@ -4,6 +4,12 @@
 // frame windows of two or three steps can be measured. states.csv, by contrast, has one row per
 // captured frame (about 60 Hz).
 //
+// What a row is: the state ENTERING the step, with the input that is applied during that step. The
+// game's GJBaseGameLayer::update calls processCommands first (inputs are applied there) and
+// PlayerObject::update, the collision checks and the death check afterwards, so a death shows in
+// the next step's row and the effect of the input in row n appears in row n+1. (Call order read from
+// a public decompilation, camila314/gdp; see docs/EXTERNAL-REFERENCES.md. To confirm on the PC.)
+//
 // Columns: step,attempt,player,time,dt,x,y,y_vel,mode,speed,on_ground,upside_down,dead,held
 //   step         physics step index inside the attempt, from 0, +1 per step.
 //   attempt      attempt number inside the session, from 1, +1 per restart.
