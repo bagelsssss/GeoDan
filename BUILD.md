@@ -59,10 +59,8 @@ Every suite should pass. A compile error counts as a failure, so do not pipe the
 
 ```bash
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Icore -I. cli/case_file_cli.cpp -o build/case_file_cli
-g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Icore -I. cli/dan_cli.cpp -o build/dan_cli
 
 ./build/case_file_cli "<session folder>"          # prints the case file as JSON
-./build/dan_cli "<session folder>" ["<session folder>" ...]
 ```
 
 Quote session paths: they can contain spaces. Pass `session:frames` to give the video frame count. Use `nb_frames` from ffprobe: in an earlier test a decoded count was one frame lower and made a session look rejected.

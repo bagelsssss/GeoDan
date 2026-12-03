@@ -297,27 +297,6 @@ int main() {
     assert(dan::danLabel(20.00) == "Iota Dan High" && dan::danLabel(20.01) == "Kappa");
     assert(dan::danLabel(0.5) == "Below 1st Dan" && dan::danLabel(50.5) == "Above 50.00");
 
-    // Deadlocked is a designated 6.50 middle anchor, but has no invented raw score.
-    const auto deadlockedAnchor = dan::deadlockedCalibrationAnchor();
-    assert(deadlockedAnchor.valid() && deadlockedAnchor.designated);
-    assert(deadlockedAnchor.levelName == "Deadlocked");
-    assert(deadlockedAnchor.analyzedScore == 6.50);
-    assert(!deadlockedAnchor.rawScore.present);
-    assert(!dan::calibrateRawScore(100.0, {deadlockedAnchor}).valid);
-
-    // A measured monotonic anchor set maps raw scores by interpolation only.
-    std::vector<dan::CalibrationAnchor> anchors{
-        {"anchor low", m(10.0, dan::EvidenceSource::Analyzer), 5.50, false},
-        {"Deadlocked", m(20.0, dan::EvidenceSource::Analyzer), 6.50, true},
-        {"anchor high", m(30.0, dan::EvidenceSource::Analyzer), 7.50, false},
-    };
-    auto calibrated = dan::calibrateRawScore(25.0, anchors);
-    assert(calibrated.valid && calibrated.value == 7.00);
-    assert(!dan::calibrateRawScore(5.0, anchors).valid); // no extrapolation
-    auto nonMonotonic = anchors;
-    nonMonotonic[2].analyzedScore = 6.00;
-    assert(!dan::calibrateRawScore(25.0, nonMonotonic).valid);
-
     // Section raw contributions are signed and additive; missing evidence is incomplete.
     level = validLevel();
     level.segments[0].rawDifficultyContribution =

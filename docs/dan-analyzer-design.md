@@ -1,5 +1,7 @@
 # Dan Analyzer — Classic-only judge architecture
 
+> **Legacy (2026-12-03):** the anchor-based scoring described here was removed. See `DECISIONS.md` and `ANALYZER-PLAN.md`.
+
 ## Scope and responsibility
 
 GeoDan analyzes Classic Geometry Dash levels only. Platformer support has been cancelled and must not be reintroduced into this pipeline, its evidence schema, or its tests.

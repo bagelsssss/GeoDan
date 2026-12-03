@@ -95,9 +95,7 @@ CLIs:
 
 ```bash
 g++ -std=c++20 -Wall -Wextra -Werror -pthread -Icore -I. cli/case_file_cli.cpp -o ~/geodan-build/case_file_cli
-g++ -std=c++20 -Wall -Wextra -Werror -pthread -Icore -I. cli/dan_cli.cpp -o ~/geodan-build/dan_cli
 ~/geodan-build/case_file_cli "/path/to/session" > case.json
-~/geodan-build/dan_cli "/path/to/session"
 ```
 
 Mod build (PC only, from `tools/`, never from the repo root):

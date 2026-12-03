@@ -115,59 +115,6 @@ struct Measurement {
     }
 };
 
-struct CalibrationAnchor {
-    std::string levelName;
-    Measurement rawScore;
-    double analyzedScore = 0.0;
-    bool designated = false;
-
-    bool valid() const {
-        return !levelName.empty() && std::isfinite(analyzedScore) &&
-               analyzedScore >= 0.0 && analyzedScore <= 50.0 &&
-               rawScore.valid() &&
-               (!rawScore.present ||
-                (rawScore.source == EvidenceSource::Analyzer &&
-                 rawScore.state == EvidenceState::Validated));
-    }
-};
-
-struct CalibratedScore {
-    bool valid = false;
-    double value = 0.0;
-};
-
-inline CalibratedScore calibrateRawScore(
-    double rawScore, const std::vector<CalibrationAnchor>& anchors) {
-    if (!std::isfinite(rawScore) || anchors.size() < 2) return {};
-    std::vector<std::pair<double, double>> points;
-    points.reserve(anchors.size());
-    for (const auto& anchor : anchors) {
-        if (!anchor.valid() || !anchor.rawScore.present) return {};
-        points.emplace_back(anchor.rawScore.value, anchor.analyzedScore);
-    }
-    std::sort(points.begin(), points.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (std::size_t i = 1; i < points.size(); ++i) {
-        if (!(points[i].first > points[i - 1].first) ||
-            !(points[i].second > points[i - 1].second)) return {};
-    }
-    if (rawScore < points.front().first || rawScore > points.back().first) return {};
-    for (std::size_t i = 1; i < points.size(); ++i) {
-        if (rawScore <= points[i].first) {
-            const auto& left = points[i - 1];
-            const auto& right = points[i];
-            const double ratio = (rawScore - left.first) / (right.first - left.first);
-            const double value = left.second + ratio * (right.second - left.second);
-            return {true, std::round(value * 100.0) / 100.0};
-        }
-    }
-    return {true, std::round(points.back().second * 100.0) / 100.0};
-}
-
-inline CalibrationAnchor deadlockedCalibrationAnchor() {
-    return {"Deadlocked", {}, 6.50, true};
-}
-
 struct FrameWindowCounts {
     Measurement windows60;
     Measurement windows120;

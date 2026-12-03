@@ -31,9 +31,11 @@ Jumper or Deadlocked. The Dan estimate must not be pulled toward a fixed value f
 What this changes in the docs and code, until the owner writes the new method:
 
 - "Deadlocked comes out at 6.50", "re-record the anchors" and "fit the anchor curve" are withdrawn.
-- `core/dan_mapping.hpp` (the 22 Robtop anchors and the anchor curve), `deadlockedCalibrationAnchor()` in
-  `core/dan_analyzer_model.hpp` and the anchor mode of `dan_cli` are **legacy**. They stay in the tree and
-  keep their tests, but nothing new should depend on them and their outputs are not meaningful Dan values.
+- **Removed (2026-12-03):** `core/dan_mapping.hpp` (22 Robtop anchors, anchor curve), `core/difficulty_model.hpp`
+  (Deadlocked = 6.50), `core/case_scorer.hpp`, `core/dan_scorer.hpp`, `cli/dan_cli.cpp`, their four tests, and
+  `CalibrationAnchor`, `calibrateRawScore` and `deadlockedCalibrationAnchor` in `core/dan_analyzer_model.hpp`.
+  `core/skill_solver.hpp` stays as legacy until the new measures replace it. Doc passages that describe the
+  anchor workflow (`dan-analyzer-design.md`, `skill-scorer-design.md`, older checklist entries) are legacy.
 - The new calibration method is not decided yet.
 
 ## 2026-12-03: repository and mod id

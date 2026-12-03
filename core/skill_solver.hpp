@@ -30,7 +30,8 @@
 
 namespace geodan::core::skill {
 
-// All provisional. They are fitted on anchors later (design questions 1, 3 and 4).
+// All provisional. There are no calibration anchors (docs/DECISIONS.md, 2026-12-03); this solver is
+// legacy and is replaced by the window, timing and endurance measures in docs/ANALYZER-PLAN.md.
 inline constexpr double kExponent = 4.0;        // k: how much one hard stretch outweighs easy ones
 inline constexpr double kReferencePx = 40.0;    // a 40 px gap has demand 1
 inline constexpr double kFloorPx = 1.0;         // a gap under 1 px is treated as 1 px

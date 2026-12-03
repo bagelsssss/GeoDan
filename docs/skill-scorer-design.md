@@ -1,5 +1,7 @@
 # Skill-solver scorer (design)
 
+> **Legacy (2026-12-03):** the anchor-based scoring described here was removed. See `DECISIONS.md` and `ANALYZER-PLAN.md`.
+
 Status: design for approval, written 2026-11-29. No code yet. Replaces the interim scorer (`core/difficulty_model.hpp`, `core/case_scorer.hpp`) once built. Background: `docs/minacalc-notes.md`, bug log A22 and A23.
 
 ## Decision from the user
