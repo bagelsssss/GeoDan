@@ -6,6 +6,7 @@
 #include "dan/DanAnalyzer.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -52,20 +53,22 @@ class GeoDanEngine {
 public:
     static GeoDanEngine& get();
 
-    // Synchronous full 4-stage evaluation (safe to call from worker threads or CLI)
+    // Configure optional persistent cache file path (e.g., Mod::get()->getSaveDir() / "geodan_cache.tsv")
+    void setPersistencePath(const std::filesystem::path& filePath);
+
     [[nodiscard]] LevelAnalysisResult evaluateSync(
         std::string_view rawLevelString,
         int64_t levelId,
-        std::string_view levelName
+        std::string_view levelName,
+        bool forceRecompute = false
     );
 
-    // Checks in-memory cache first; if missing, runs evaluateSync on a background thread
-    // and invokes `onComplete` with the result.
     void analyzeAsync(
         std::string rawLevelString,
         int64_t levelId,
         std::string levelName,
-        std::function<void(LevelAnalysisResult)> onComplete
+        std::function<void(LevelAnalysisResult)> onComplete,
+        bool forceRecompute = false
     );
 
     [[nodiscard]] std::optional<LevelAnalysisResult> getCached(
@@ -78,9 +81,12 @@ public:
 private:
     GeoDanEngine() = default;
     static uint64_t hashString(std::string_view sv) noexcept;
+    void loadFromDiskLocked();
+    void saveToDiskLocked() const;
 
     mutable std::mutex m_cacheMutex;
     std::unordered_map<CacheKey, LevelAnalysisResult, CacheKeyHash> m_cache;
+    std::filesystem::path m_persistencePath;
 };
 
 } // namespace geodan

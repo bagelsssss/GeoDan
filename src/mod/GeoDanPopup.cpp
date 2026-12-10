@@ -420,7 +420,8 @@ void GeoDanPopup::onAnalyzeClicked(CCObject*) {
                     self->rebuildContent(res);
                 }
             });
-        }
+        },
+        true
     );
 }
 

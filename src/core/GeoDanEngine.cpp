@@ -1,5 +1,7 @@
 #include "GeoDanEngine.hpp"
 
+#include <fstream>
+#include <sstream>
 #include <thread>
 
 namespace geodan {
@@ -18,6 +20,123 @@ uint64_t GeoDanEngine::hashString(std::string_view sv) noexcept {
     return hash;
 }
 
+void GeoDanEngine::setPersistencePath(const std::filesystem::path& filePath) {
+    std::lock_guard lock(m_cacheMutex);
+    m_persistencePath = filePath;
+    loadFromDiskLocked();
+}
+
+void GeoDanEngine::loadFromDiskLocked() {
+    if (m_persistencePath.empty() || !std::filesystem::exists(m_persistencePath)) {
+        return;
+    }
+
+    std::ifstream in(m_persistencePath);
+    if (!in) return;
+
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+
+        std::istringstream ss(line);
+        int64_t lvlId = 0;
+        uint64_t objHash = 0;
+        uint32_t algoVer = 0;
+        double danScore = 1.0;
+        double overallDemand = 0.0;
+        uint32_t mainSkillRaw = 0;
+        uint32_t lengthRaw = 0;
+
+        if (!(ss >> lvlId >> objHash >> algoVer >> danScore >> overallDemand >> mainSkillRaw >> lengthRaw)) {
+            continue;
+        }
+        if (algoVer != kAlgorithmVersion) {
+            continue; // Automatically ignore stale algorithm versions
+        }
+
+        LevelAnalysisResult res;
+        res.levelId = lvlId;
+        res.objectHash = objHash;
+        res.algorithmVersion = algoVer;
+
+        res.dan.isValid = true;
+        dan::DanAnalyzer::mapScoreToBadge(danScore, res.dan);
+
+        res.gdodcd.isValid = true;
+        res.gdodcd.overallDemand = overallDemand;
+        if (mainSkillRaw < gdodcd::kSkillsetCount) {
+            res.gdodcd.mainSkillset = static_cast<gdodcd::SkillsetId>(mainSkillRaw);
+            res.gdodcd.skillsetScores[mainSkillRaw].id = res.gdodcd.mainSkillset;
+            res.gdodcd.skillsetScores[mainSkillRaw].score = overallDemand;
+        }
+        res.gdodcd.skillsetScores[0].id = gdodcd::SkillsetId::Overall;
+        res.gdodcd.skillsetScores[0].score = overallDemand;
+        res.gdodcd.lengthTag = static_cast<gdodcd::LengthTag>(lengthRaw);
+
+        // Read per-skillset scores & slice demands if present on the rest of the line
+        size_t skillCount = 0;
+        if (ss >> skillCount && skillCount == gdodcd::kSkillsetCount) {
+            for (size_t i = 0; i < skillCount; ++i) {
+                double sc = 0.0;
+                if (ss >> sc) {
+                    res.gdodcd.skillsetScores[i].id = static_cast<gdodcd::SkillsetId>(i);
+                    res.gdodcd.skillsetScores[i].score = sc;
+                }
+            }
+        }
+
+        size_t sliceCount = 0;
+        if (ss >> sliceCount) {
+            res.gdodcd.slices.reserve(sliceCount);
+            for (size_t i = 0; i < sliceCount; ++i) {
+                double sd = 0.0;
+                if (ss >> sd) {
+                    gdodcd::DemandSlice ds{};
+                    ds.sliceIndex = static_cast<uint32_t>(i);
+                    ds.sliceDemand = sd;
+                    res.gdodcd.slices.push_back(ds);
+                }
+            }
+        }
+
+        m_cache[CacheKey{lvlId, objHash, algoVer}] = std::move(res);
+    }
+}
+
+void GeoDanEngine::saveToDiskLocked() const {
+    if (m_persistencePath.empty()) return;
+
+    std::error_code ec;
+    std::filesystem::create_directories(m_persistencePath.parent_path(), ec);
+
+    std::ofstream out(m_persistencePath, std::ios::trunc);
+    if (!out) return;
+
+    out << "# GeoDan Persistent Cache v" << kAlgorithmVersion << "\n";
+    for (const auto& [key, res] : m_cache) {
+        if (!res.dan.isValid || !res.gdodcd.isValid) continue;
+
+        out << key.levelId << ' '
+            << key.objectHash << ' '
+            << key.algorithmVersion << ' '
+            << res.dan.danScore << ' '
+            << res.gdodcd.overallDemand << ' '
+            << static_cast<uint32_t>(res.gdodcd.mainSkillset) << ' '
+            << static_cast<uint32_t>(res.gdodcd.lengthTag) << ' '
+            << gdodcd::kSkillsetCount;
+
+        for (size_t i = 0; i < gdodcd::kSkillsetCount; ++i) {
+            out << ' ' << res.gdodcd.skillsetScores[i].score;
+        }
+
+        out << ' ' << res.gdodcd.slices.size();
+        for (const auto& sl : res.gdodcd.slices) {
+            out << ' ' << sl.sliceDemand;
+        }
+        out << '\n';
+    }
+}
+
 std::optional<LevelAnalysisResult> GeoDanEngine::getCached(
     int64_t levelId,
     uint64_t objectHash
@@ -34,16 +153,20 @@ std::optional<LevelAnalysisResult> GeoDanEngine::getCached(
 void GeoDanEngine::clearCache() {
     std::lock_guard lock(m_cacheMutex);
     m_cache.clear();
+    saveToDiskLocked();
 }
 
 LevelAnalysisResult GeoDanEngine::evaluateSync(
     std::string_view rawLevelString,
     int64_t levelId,
-    std::string_view levelName
+    std::string_view levelName,
+    bool forceRecompute
 ) {
     const uint64_t objHash = hashString(rawLevelString);
-    if (auto cached = getCached(levelId, objHash)) {
-        return *cached;
+    if (!forceRecompute) {
+        if (auto cached = getCached(levelId, objHash)) {
+            return *cached;
+        }
     }
 
     LevelAnalysisResult result;
@@ -51,19 +174,15 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
     result.objectHash = objHash;
     result.algorithmVersion = kAlgorithmVersion;
 
-    // Stage 1: Hitboarder Analyzer
     result.hitboarder = hitboarder::HitboarderAnalyzer::analyze(rawLevelString, levelId, levelName);
-
-    // Stage 2: Memory Analyzer
     result.memory = memory::MemoryAnalyzer::analyze(result.hitboarder);
-
-    // Stage 3 & Stage 4: Independent Parallel Analyzers
     result.gdodcd = gdodcd::GDodcdAnalyzer::analyze(result.hitboarder, result.memory);
     result.dan = dan::DanAnalyzer::analyze(result.hitboarder, result.memory);
 
     {
         std::lock_guard lock(m_cacheMutex);
         m_cache[CacheKey{levelId, objHash, kAlgorithmVersion}] = result;
+        saveToDiskLocked();
     }
 
     return result;
@@ -73,22 +192,26 @@ void GeoDanEngine::analyzeAsync(
     std::string rawLevelString,
     int64_t levelId,
     std::string levelName,
-    std::function<void(LevelAnalysisResult)> onComplete
+    std::function<void(LevelAnalysisResult)> onComplete,
+    bool forceRecompute
 ) {
     const uint64_t objHash = hashString(rawLevelString);
-    if (auto cached = getCached(levelId, objHash)) {
-        if (onComplete) {
-            onComplete(*cached);
+    if (!forceRecompute) {
+        if (auto cached = getCached(levelId, objHash)) {
+            if (onComplete) {
+                onComplete(*cached);
+            }
+            return;
         }
-        return;
     }
 
     std::thread([this,
                  data = std::move(rawLevelString),
                  levelId,
                  name = std::move(levelName),
-                 cb = std::move(onComplete)]() {
-        LevelAnalysisResult res = evaluateSync(data, levelId, name);
+                 cb = std::move(onComplete),
+                 forceRecompute]() {
+        LevelAnalysisResult res = evaluateSync(data, levelId, name, forceRecompute);
         if (cb) {
             cb(std::move(res));
         }
