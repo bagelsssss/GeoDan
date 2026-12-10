@@ -12,15 +12,22 @@ namespace geodan::gdodcd {
 
 enum class SkillsetId : uint8_t {
     Overall = 0,
-    // Execution & Pacing Skillsets
+    TwoPlayer,      // 2P
+    Circles,
+    Clicksync,
+    FastPaced,      // Fast-Paced
     Timings,
-    HighCPS,
     Chokepoints,
-    FastPaced,
-    Flow,
+    Unbalanced,
+    Learny,
     Memory,
-    NerveControl,
-    // Gamemode Skillsets
+    HighCPS,        // High CPS
+    Gimmicky,
+    Flow,
+    SlowPaced,      // Slow-Paced
+    Bossfight,
+    Mirror,
+    NerveControl,   // Nerve Control
     Cube,
     Ship,
     Ball,
@@ -28,8 +35,8 @@ enum class SkillsetId : uint8_t {
     Wave,
     Robot,
     Spider,
-    OldSwing,
-    NewSwing,
+    OldSwing,       // Old Swing
+    NewSwing,       // New Swing
     Duals,
     Count
 };
@@ -39,12 +46,21 @@ inline constexpr size_t kSkillsetCount = static_cast<size_t>(SkillsetId::Count);
 inline constexpr std::string_view skillsetName(SkillsetId id) noexcept {
     switch (id) {
         case SkillsetId::Overall:      return "Overall";
-        case SkillsetId::Timings:      return "Timings";
-        case SkillsetId::HighCPS:      return "High CPS";
-        case SkillsetId::Chokepoints:  return "Chokepoints";
+        case SkillsetId::TwoPlayer:    return "2P";
+        case SkillsetId::Circles:      return "Circles";
+        case SkillsetId::Clicksync:    return "Clicksync";
         case SkillsetId::FastPaced:    return "Fast-Paced";
-        case SkillsetId::Flow:         return "Flow";
+        case SkillsetId::Timings:      return "Timings";
+        case SkillsetId::Chokepoints:  return "Chokepoints";
+        case SkillsetId::Unbalanced:   return "Unbalanced";
+        case SkillsetId::Learny:       return "Learny";
         case SkillsetId::Memory:       return "Memory";
+        case SkillsetId::HighCPS:      return "High CPS";
+        case SkillsetId::Gimmicky:     return "Gimmicky";
+        case SkillsetId::Flow:         return "Flow";
+        case SkillsetId::SlowPaced:    return "Slow-Paced";
+        case SkillsetId::Bossfight:    return "Bossfight";
+        case SkillsetId::Mirror:       return "Mirror";
         case SkillsetId::NerveControl: return "Nerve Control";
         case SkillsetId::Cube:         return "Cube";
         case SkillsetId::Ship:         return "Ship";
@@ -82,37 +98,10 @@ inline constexpr std::string_view lengthTagName(LengthTag tag) noexcept {
     return "Short";
 }
 
-enum class StyleTag : uint8_t {
-    Circles = 0,
-    Clicksync,
-    SlowPaced,
-    Unbalanced,
-    Learny,
-    Gimmicky,
-    Bossfight,
-    Mirror,
-    TwoPlayer
-};
-
-inline constexpr std::string_view styleTagName(StyleTag tag) noexcept {
-    switch (tag) {
-        case StyleTag::Circles:    return "Circles";
-        case StyleTag::Clicksync:  return "Clicksync";
-        case StyleTag::SlowPaced:  return "Slow-Paced";
-        case StyleTag::Unbalanced: return "Unbalanced";
-        case StyleTag::Learny:     return "Learny";
-        case StyleTag::Gimmicky:   return "Gimmicky";
-        case StyleTag::Bossfight:  return "Bossfight";
-        case StyleTag::Mirror:     return "Mirror";
-        case StyleTag::TwoPlayer:  return "2P";
-    }
-    return "Unknown";
-}
-
 struct SkillsetBar {
     SkillsetId id = SkillsetId::Overall;
-    double score = 0.0;                 // Uncapped MinaCalc-style skillset rating
-    double activeTimeSec = 0.0;         // Seconds this skillset/gamemode was active
+    double score = 0.0;
+    double activeTimeSec = 0.0;
 };
 
 struct DemandSlice {
@@ -130,8 +119,6 @@ struct DemandSlice {
 };
 
 struct GDodcdOptions {
-    // Optional song beat/onset timestamps (in seconds) when local audio is cached.
-    // If empty, Clicksync evaluation is gracefully skipped.
     std::vector<double> audioBeatTimestampsSec;
 };
 
@@ -139,7 +126,6 @@ struct GDodcdProfile {
     bool isValid = false;
     std::string statusMessage;
 
-    // Uncapped MinaCalc-style overall rating (stylized as "Overall Difficulty" in UI)
     double overallDemand = 0.0;
 
     SkillsetId mainSkillset = SkillsetId::Overall;
@@ -150,7 +136,6 @@ struct GDodcdProfile {
     std::vector<DemandSlice> slices;
 
     LengthTag lengthTag = LengthTag::Short;
-    std::vector<StyleTag> styleTags;
 };
 
 } // namespace geodan::gdodcd

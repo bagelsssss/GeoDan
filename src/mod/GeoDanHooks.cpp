@@ -18,7 +18,7 @@ class $modify(GeoDanLevelInfoLayer, LevelInfoLayer) {
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         auto menu = CCMenu::create();
         menu->setID("geodan-menu"_spr);
-        menu->setPosition({winSize.width - 108.f, winSize.height - 34.f});
+        menu->setPosition({winSize.width - 120.f, winSize.height - 34.f});
         this->addChild(menu, 15);
 
         auto btn = geodan::ui::createDanTriangleButton(

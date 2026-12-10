@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace geodan::gdodcd {
 
@@ -71,7 +70,6 @@ GDodcdProfile GDodcdAnalyzer::analyze(
     const double totalDuration = std::max(kSliceWindowSec, hitboarderSummary.metadata.estimatedDurationSec);
     profile.lengthTag = classifyLength(hitboarderSummary.metadata.estimatedDurationSec);
 
-    // Buckets for length-normalized power-mean aggregation
     std::array<std::vector<double>, kSkillsetCount> skillsetBuckets;
     std::vector<double> allSliceDemands;
 
@@ -79,12 +77,11 @@ GDodcdProfile GDodcdAnalyzer::analyze(
     for (double tStart = 0.0; tStart < totalDuration; tStart += kSliceStepSec) {
         const double tEnd = tStart + kSliceWindowSec;
 
-        // Collect timeline samples within [tStart, tEnd]
-        double sumHazardStrain = 0.0;
         double sumSpeedMult = 0.0;
         uint32_t sampleCount = 0;
         uint32_t modeSwitches = 0;
         bool sliceHasDual = false;
+        bool sliceHasMirror = false;
         std::array<uint32_t, 10> modeTicks{};
         hitboarder::Gamemode prevMode = hitboarder::Gamemode::Unknown;
 
@@ -95,6 +92,7 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             sampleCount++;
             sumSpeedMult += hitboarder::speedMultiplier(st.speed);
             if (st.isDual) sliceHasDual = true;
+            if (st.isMirrored) sliceHasMirror = true;
 
             const size_t mIdx = static_cast<size_t>(st.gamemode);
             if (mIdx < modeTicks.size()) {
@@ -106,7 +104,6 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             prevMode = st.gamemode;
         }
 
-        // Collect input windows inside [tStart, tEnd]
         double peakSliceCps = 0.0;
         double peakTimingPressure = 0.0;
         double peakHazardProximity = 0.0;
@@ -119,9 +116,8 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             clicksInSlice++;
             peakSliceCps = std::max(peakSliceCps, win.rollingCps);
 
-            // Tighter windowDurationMs -> higher timing strain (4.167ms = 1 frame @ 240Hz)
             const double clampedMs = std::clamp(win.windowDurationMs, 4.167, 100.0);
-            const double timingPressure = (100.0 / clampedMs); // 1.0 at 100ms up to 24.0 at 1 frame
+            const double timingPressure = 100.0 / clampedMs;
             peakTimingPressure = std::max(peakTimingPressure, timingPressure);
 
             if (win.nearestHazardDist < 45.0) {
@@ -134,13 +130,11 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             ? (sumSpeedMult / static_cast<double>(sampleCount))
             : 1.0;
 
-        // Look up aligned memory strain for this slice index
         double memStrain = 0.0;
         if (sliceIdx < memoryReport.slices.size()) {
             memStrain = memoryReport.slices[sliceIdx].memoryStrain;
         }
 
-        // Compute component demands (MinaCalc-like open-ended scale ~5 to 40+)
         const double cpsDemand = (peakSliceCps * 1.45) + (static_cast<double>(clicksInSlice) * 0.65);
         const double timingDemand = (peakTimingPressure * 1.35) + (peakHazardProximity * 0.90);
         const double speedDemand = std::max(0.0, (avgSpeed - 0.80) * 22.0) + (cpsDemand * 0.35 * avgSpeed);
@@ -157,7 +151,6 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             0.10 * memoryDemand +
             (sliceHasDual ? 3.5 : 0.0);
 
-        // Identify dominant gamemode in this slice
         hitboarder::Gamemode domMode = hitboarder::Gamemode::Cube;
         uint32_t bestModeTicks = 0;
         for (size_t m = 0; m < modeTicks.size(); ++m) {
@@ -167,7 +160,7 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             }
         }
 
-        DemandSlice ds{
+        profile.slices.push_back(DemandSlice{
             .sliceIndex = sliceIdx++,
             .startTimeSec = tStart,
             .endTimeSec = tEnd,
@@ -179,11 +172,9 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             .memoryDemand = memoryDemand,
             .dominantMode = domMode,
             .hasDual = sliceHasDual
-        };
-        profile.slices.push_back(ds);
+        });
         allSliceDemands.push_back(sliceDemand);
 
-        // Route slice demand into active quantitative buckets
         skillsetBuckets[static_cast<size_t>(SkillsetId::Timings)].push_back(timingDemand);
         skillsetBuckets[static_cast<size_t>(SkillsetId::HighCPS)].push_back(cpsDemand);
         skillsetBuckets[static_cast<size_t>(SkillsetId::Chokepoints)].push_back(sliceDemand);
@@ -191,16 +182,13 @@ GDodcdProfile GDodcdAnalyzer::analyze(
         skillsetBuckets[static_cast<size_t>(SkillsetId::Flow)].push_back(flowDemand);
         skillsetBuckets[static_cast<size_t>(SkillsetId::Memory)].push_back(memoryDemand);
 
-        // Nerve Control scales up in the final 25% of Long+ levels
         const double progressRatio = (tStart + 0.5 * kSliceWindowSec) / totalDuration;
         double nerveWeight = (progressRatio >= 0.75) ? 1.25 : 0.55;
         if (profile.lengthTag >= LengthTag::Long && progressRatio >= 0.75) {
-            const double lengthBonus = 1.0 + 0.15 * static_cast<double>(profile.lengthTag);
-            nerveWeight *= lengthBonus;
+            nerveWeight *= (1.0 + 0.15 * static_cast<double>(profile.lengthTag));
         }
         skillsetBuckets[static_cast<size_t>(SkillsetId::NerveControl)].push_back(sliceDemand * nerveWeight);
 
-        // Route into active Gamemode bucket(s)
         const SkillsetId modeSkill = gamemodeToSkillset(domMode);
         skillsetBuckets[static_cast<size_t>(modeSkill)].push_back(sliceDemand);
         profile.skillsetScores[static_cast<size_t>(modeSkill)].activeTimeSec += kSliceStepSec;
@@ -209,9 +197,12 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             skillsetBuckets[static_cast<size_t>(SkillsetId::Duals)].push_back(sliceDemand * 1.15);
             profile.skillsetScores[static_cast<size_t>(SkillsetId::Duals)].activeTimeSec += kSliceStepSec;
         }
+        if (sliceHasMirror) {
+            skillsetBuckets[static_cast<size_t>(SkillsetId::Mirror)].push_back(sliceDemand * 1.10);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Mirror)].activeTimeSec += kSliceStepSec;
+        }
     }
 
-    // Aggregate each skillset using length-normalized power means
     for (size_t i = 1; i < kSkillsetCount; ++i) {
         const auto id = static_cast<SkillsetId>(i);
         double p = 2.5;
@@ -219,25 +210,26 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             case SkillsetId::Timings:
             case SkillsetId::HighCPS:
             case SkillsetId::Chokepoints:
-                p = 5.0; // Burst/spike exponent
+                p = 5.0;
                 break;
             case SkillsetId::Flow:
             case SkillsetId::NerveControl:
             case SkillsetId::Memory:
-                p = 2.0; // Endurance/consistency exponent
+                p = 2.0;
                 break;
             default:
-                p = 3.0; // Gamemode power mean
+                p = 3.0;
                 break;
         }
         profile.skillsetScores[i].score = powerMean(skillsetBuckets[i], p);
     }
 
-    // Overall Demand ("Overall Difficulty" in UI) uses length-normalized p=3.5 across all slices
     profile.overallDemand = powerMean(allSliceDemands, 3.5);
     profile.skillsetScores[static_cast<size_t>(SkillsetId::Overall)].score = profile.overallDemand;
 
-    // Pick Main & Secondary Skillset (comparing all non-Overall skillsets)
+    // Evaluate specialized style skillsets (2P, Circles, Clicksync, Unbalanced, Learny, Gimmicky, Slow-Paced, Bossfight)
+    computeStyleSkillsets(hitboarderSummary, memoryReport, options, profile);
+
     SkillsetId bestId = SkillsetId::Overall;
     double bestScore = 0.0;
     SkillsetId secondId = SkillsetId::Overall;
@@ -262,7 +254,6 @@ GDodcdProfile GDodcdAnalyzer::analyze(
         }
     }
 
-    // If multiple skillsets are closely balanced within 12% of the mean, pick "Overall"
     const double meanActive = (activeSkillCount > 0)
         ? (activeSkillSum / static_cast<double>(activeSkillCount))
         : 0.0;
@@ -278,14 +269,12 @@ GDodcdProfile GDodcdAnalyzer::analyze(
         }
     }
 
-    detectStyleTags(hitboarderSummary, memoryReport, options, profile);
-
     profile.isValid = true;
-    profile.statusMessage = "GDodc'd skillset and demand profile generated.";
+    profile.statusMessage = "GDodc'd 27-skillset profile generated.";
     return profile;
 }
 
-void GDodcdAnalyzer::detectStyleTags(
+void GDodcdAnalyzer::computeStyleSkillsets(
     const hitboarder::HitboarderSummary& summary,
     const memory::MemoryReport& memoryReport,
     const GDodcdOptions& options,
@@ -293,18 +282,18 @@ void GDodcdAnalyzer::detectStyleTags(
 ) {
     const auto& mainPath = memoryReport.mainIntendedPath;
 
-    // 1. Slow-Paced: majority of timeline at 0.5x or 1x speed
-    size_t slowTicks = 0;
-    size_t mirrorTicks = 0;
-    size_t waveHighCpsTicks = 0;
+    // 1. 2P
+    if (summary.metadata.startsTwoPlayer) {
+        profile.skillsetScores[static_cast<size_t>(SkillsetId::TwoPlayer)].score = profile.overallDemand * 1.15;
+    }
 
+    // 2. Slow-Paced & Circles
+    size_t slowTicks = 0;
+    size_t waveHighCpsTicks = 0;
     for (const auto& st : mainPath.timeline) {
         if (st.speed == hitboarder::SpeedTier::Slow0_5x ||
             st.speed == hitboarder::SpeedTier::Normal1x) {
             slowTicks++;
-        }
-        if (st.isMirrored) {
-            mirrorTicks++;
         }
         if (st.gamemode == hitboarder::Gamemode::Wave &&
             (st.speed == hitboarder::SpeedTier::Faster3x || st.speed == hitboarder::SpeedTier::Fastest4x)) {
@@ -316,24 +305,17 @@ void GDodcdAnalyzer::detectStyleTags(
         const double totalTicks = static_cast<double>(mainPath.timeline.size());
         if (static_cast<double>(slowTicks) / totalTicks >= 0.65 &&
             profile.skillsetScores[static_cast<size_t>(SkillsetId::FastPaced)].score < 12.0) {
-            profile.styleTags.push_back(StyleTag::SlowPaced);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::SlowPaced)].score =
+                profile.skillsetScores[static_cast<size_t>(SkillsetId::Timings)].score * 0.92;
         }
-        if (static_cast<double>(mirrorTicks) / totalTicks >= 0.20) {
-            profile.styleTags.push_back(StyleTag::Mirror);
-        }
-        // Circles: fast tight Wave section + high trigger/pulse density
         if (static_cast<double>(waveHighCpsTicks) / totalTicks >= 0.25 &&
             summary.metadata.triggerCount >= 15) {
-            profile.styleTags.push_back(StyleTag::Circles);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Circles)].score =
+                profile.skillsetScores[static_cast<size_t>(SkillsetId::Wave)].score * 1.05;
         }
     }
 
-    // 2. 2P (Two-Player Mode)
-    if (summary.metadata.startsTwoPlayer) {
-        profile.styleTags.push_back(StyleTag::TwoPlayer);
-    }
-
-    // 3. Unbalanced: huge gap between top 25% slices and median slice demand
+    // 3. Unbalanced
     if (profile.slices.size() >= 4) {
         std::vector<double> sortedDemands;
         sortedDemands.reserve(profile.slices.size());
@@ -344,27 +326,31 @@ void GDodcdAnalyzer::detectStyleTags(
         const double median = sortedDemands[sortedDemands.size() / 2];
         const double p90 = sortedDemands[(sortedDemands.size() * 9) / 10];
         if (median > 0.5 && p90 >= median * 2.2) {
-            profile.styleTags.push_back(StyleTag::Unbalanced);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Unbalanced)].score = p90;
         }
     }
 
-    // 4. Learny vs Memory (Learny = unintuitive sightread without fake walls/invisible traps)
-    if (!memoryReport.isNonSightreadable &&
-        memoryReport.overallMemoryStrain >= 0.15 &&
-        memoryReport.overallMemoryStrain < 0.35) {
-        profile.styleTags.push_back(StyleTag::Learny);
+    // 4. Learny (sightread complexity below full Memory threshold)
+    if (memoryReport.overallMemoryStrain >= 0.12 && memoryReport.overallMemoryStrain < 0.35) {
+        profile.skillsetScores[static_cast<size_t>(SkillsetId::Learny)].score =
+            memoryReport.overallMemoryStrain * 32.0;
     }
 
-    // 5. Gimmicky / Bossfight trigger heuristics
+    // 5. Gimmicky & Bossfight (trigger density heuristics)
     if (summary.metadata.triggerCount >= 40 && summary.metadata.totalObjectCount > 0) {
         const double triggerRatio = static_cast<double>(summary.metadata.triggerCount) /
                                     static_cast<double>(summary.metadata.totalObjectCount);
         if (triggerRatio >= 0.25) {
-            profile.styleTags.push_back(StyleTag::Gimmicky);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Gimmicky)].score =
+                profile.overallDemand * 0.90;
+        }
+        if (triggerRatio >= 0.45 && summary.metadata.triggerCount >= 120) {
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Bossfight)].score =
+                profile.overallDemand * 0.95;
         }
     }
 
-    // 6. Clicksync (only evaluated when local audio beat timestamps are provided)
+    // 6. Clicksync (evaluated when audio onset timestamps are supplied)
     if (!options.audioBeatTimestampsSec.empty() && mainPath.inputWindows.size() >= 6) {
         uint32_t syncedClicks = 0;
         for (const auto& win : mainPath.inputWindows) {
@@ -380,14 +366,15 @@ void GDodcdAnalyzer::detectStyleTags(
             if (it != options.audioBeatTimestampsSec.begin()) {
                 minDelta = std::min(minDelta, std::abs(*(it - 1) - win.timeSec));
             }
-            if (minDelta <= 0.045) { // Within 45ms of a song beat/onset
+            if (minDelta <= 0.045) {
                 syncedClicks++;
             }
         }
         const double syncRatio = static_cast<double>(syncedClicks) /
                                  static_cast<double>(mainPath.inputWindows.size());
         if (syncRatio >= 0.65) {
-            profile.styleTags.push_back(StyleTag::Clicksync);
+            profile.skillsetScores[static_cast<size_t>(SkillsetId::Clicksync)].score =
+                profile.overallDemand * syncRatio;
         }
     }
 }

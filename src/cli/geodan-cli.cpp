@@ -1,32 +1,84 @@
-#include "../core/hitboarder/HitboarderAnalyzer.hpp"
-#include "../core/memory/MemoryAnalyzer.hpp"
-#include "../core/gdodcd/GDodcdAnalyzer.hpp"
-#include "../core/dan/DanAnalyzer.hpp"
+#include "../core/GeoDanEngine.hpp"
 
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
+using namespace geodan;
 using namespace geodan::hitboarder;
-using namespace geodan::memory;
-using namespace geodan::gdodcd;
 using namespace geodan::dan;
 
-int main(int argc, char** argv) {
-    std::string rawLevel =
-        "kA2,0,kA3,0,kA4,0,kA22,0;"
-        "1,8,2,240,3,15;"          // Floor spike
-        "1,202,2,420,3,45;"        // 2x Speed portal
-        "1,13,2,510,3,45;"         // Ship portal
-        "1,1,2,720,3,15;"          // Lower block
-        "1,1,2,720,3,195;"         // Upper block
-        "1,660,2,930,3,45;"        // Wave portal
-        "1,8,2,1140,3,15;"         // Floor spike in Wave
-        "1,1,2,1350,3,15;";        // End marker
+namespace {
 
-    std::string levelName = "Synthetic_Full_Pipeline";
+void runBenchmarkSuite() {
+    std::cout << "=== GeoDan Calibration & Badge Mapping Benchmark ===\n\n";
+
+    // 1. Verify full 1.00 -> 100.00 Dan badge ladder mapping
+    const std::vector<double> testScores = {
+        1.00, 1.35, 1.55, 1.75, 1.95,
+        5.50, 10.00, 10.90,
+        11.00, 13.94, 15.60, 19.85,
+        20.00, 20.45, 20.80, 45.00, 100.00, 150.00
+    };
+
+    std::cout << "Dan Ladder Badge Verification:\n";
+    for (double sc : testScores) {
+        DanResult r;
+        DanAnalyzer::mapScoreToBadge(sc, r);
+        std::cout << "  Input " << std::setw(6) << std::fixed << std::setprecision(2) << sc
+                  << " -> Clamped: " << std::setw(6) << r.danScore
+                  << " | " << std::left << std::setw(18) << r.displayLabel
+                  << " | Asset: " << r.badgeFilename << std::right << "\n";
+    }
+
+    // 2. Verify end-to-end engine & persistence cache across synthetic tiers
+    struct SyntheticCase {
+        std::string name;
+        std::string data;
+    };
+
+    std::vector<SyntheticCase> levels = {
+        {
+            "1st_Dan_Starter",
+            "kA2,0,kA3,0,kA4,0,kA22,0;"
+            "1,8,2,360,3,15;"
+            "1,8,2,720,3,15;"
+            "1,1,2,1080,3,15;"
+        },
+        {
+            "Mid_Tier_Wave_Ship",
+            "kA2,0,kA3,0,kA4,0,kA22,0;"
+            "1,8,2,240,3,15;"
+            "1,202,2,420,3,45;"
+            "1,13,2,510,3,45;"
+            "1,1,2,720,3,15;"
+            "1,1,2,720,3,195;"
+            "1,660,2,930,3,45;"
+            "1,8,2,1140,3,15;"
+            "1,1,2,1350,3,15;"
+        }
+    };
+
+    std::cout << "\nSynthetic Level Pipeline Results:\n";
+    for (size_t i = 0; i < levels.size(); ++i) {
+        auto res = GeoDanEngine::get().evaluateSync(levels[i].data, static_cast<int64_t>(i + 1), levels[i].name);
+        std::cout << "  [" << res.hitboarder.metadata.levelName << "] "
+                  << "Dan: " << res.dan.danScore << " (" << res.dan.displayLabel << ", " << res.dan.badgeFilename << ") | "
+                  << "OD: " << res.gdodcd.overallDemand << " | "
+                  << "Main: " << gdodcd::skillsetName(res.gdodcd.mainSkillset) << "\n";
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--benchmark") {
+        runBenchmarkSuite();
+        return 0;
+    }
 
     if (argc > 1) {
         std::ifstream file(argv[1]);
@@ -36,30 +88,18 @@ int main(int argc, char** argv) {
         }
         std::ostringstream ss;
         ss << file.rdbuf();
-        rawLevel = ss.str();
-        levelName = argv[1];
+        auto res = GeoDanEngine::get().evaluateSync(ss.str(), 0, argv[1]);
+
+        std::cout << std::fixed << std::setprecision(2);
+        std::cout << "Level:              " << res.hitboarder.metadata.levelName << "\n";
+        std::cout << "Dan Score:          " << res.dan.danScore << " (" << res.dan.displayLabel << ")\n";
+        std::cout << "Badge Asset:        " << res.dan.badgeFilename << "\n";
+        std::cout << "Overall Difficulty: " << res.gdodcd.overallDemand << "\n";
+        std::cout << "Main Skillset:      " << gdodcd::skillsetName(res.gdodcd.mainSkillset) << "\n";
+        std::cout << "Length:             " << gdodcd::lengthTagName(res.gdodcd.lengthTag) << "\n";
+        return 0;
     }
 
-    // Stage 1: Hitboarder Analyzer
-    HitboarderSummary hb = HitboarderAnalyzer::analyze(rawLevel, 0, levelName);
-    // Stage 2: Memory Analyzer
-    MemoryReport mem = MemoryAnalyzer::analyze(hb);
-    // Stage 3 & Stage 4: Independent Parallel Engines
-    GDodcdProfile gdodcd = GDodcdAnalyzer::analyze(hb, mem);
-    DanResult dan = DanAnalyzer::analyze(hb, mem);
-
-    std::cout << std::fixed << std::setprecision(2);
-    std::cout << "=== GeoDan Full 4-Stage Pipeline Verification ===\n";
-    std::cout << "Level:               " << hb.metadata.levelName << "\n";
-    std::cout << "Dan Score:           " << dan.danScore << " (" << dan.displayLabel << ")\n";
-    std::cout << "Dan Badge Asset:     " << dan.badgeFilename << "\n";
-    std::cout << "Overall Difficulty:  " << gdodcd.overallDemand << " (GDodc'd Demand)\n";
-    std::cout << "Main Skillset:       " << skillsetName(gdodcd.mainSkillset) << "\n";
-    if (gdodcd.hasSecondarySkillset) {
-        std::cout << "Secondary Skillset:  " << skillsetName(gdodcd.secondarySkillset) << "\n";
-    }
-    std::cout << "Length Tag:          " << lengthTagName(gdodcd.lengthTag) << "\n";
-    std::cout << "Non-Sightreadable:   " << (mem.isNonSightreadable ? "YES" : "NO") << "\n";
-
+    runBenchmarkSuite();
     return 0;
 }
