@@ -11,9 +11,10 @@ set(GEODAN_CORE_SOURCES
     src/core/hitboarder/PhysicsEngine.cpp
     src/core/hitboarder/HitboarderAnalyzer.cpp
     src/core/memory/MemoryAnalyzer.cpp
+    src/core/gdodcd/GDodcdAnalyzer.cpp
 )
 
-if(DEFINED GEODE_TARGET_PLATFORM)
+if(WIN32 OR ANDROID OR APPLE)
     file(GLOB_RECURSE MOD_SOURCES
         src/*.cpp
     )
