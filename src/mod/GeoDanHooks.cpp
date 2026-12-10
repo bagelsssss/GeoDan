@@ -110,9 +110,6 @@ class $modify(GeoDanLevelInfoLayer, LevelInfoLayer) {
 
         geodan::AnalysisRequestOptions opts{};
         opts.audioFilePath = resolveLevelAudioPath(m_level);
-        opts.beamWidth = static_cast<uint32_t>(
-            std::clamp<int64_t>(Mod::get()->getSettingValue<int64_t>("beam-width"), 32, 256)
-        );
 
         const int64_t lvlId = static_cast<int64_t>(m_level->m_levelID);
         const std::string lvlName = m_level->m_levelName;

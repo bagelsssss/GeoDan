@@ -33,5 +33,16 @@ else()
         src/cli/geodan-cli.cpp
         ${GEODAN_CORE_SOURCES}
     )
+    # fmt for the CLI: use an installed copy if present, otherwise fetch it.
+    # The Geode mod build gets fmt through Geode's CPM setup instead.
+    find_package(fmt QUIET)
+    if(NOT fmt_FOUND)
+        include(FetchContent)
+        FetchContent_Declare(fmt
+            GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+            GIT_TAG 11.0.2)
+        FetchContent_MakeAvailable(fmt)
+    endif()
     target_include_directories(geodan-cli PRIVATE src src/core)
+    target_link_libraries(geodan-cli PRIVATE fmt::fmt)
 endif()

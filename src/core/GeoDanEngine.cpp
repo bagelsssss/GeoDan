@@ -209,10 +209,7 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
         .statusText = "Stage 1/4: Simulating 240 TPS physics...",
         .previewCurve = {0.15f, 0.28f, 0.22f, 0.35f}
     });
-    hitboarder::SimulationParams simParams{};
-    if (reqOptions.beamWidth > 0) {
-        simParams.beamWidth = reqOptions.beamWidth;
-    }
+    hitboarder::SimulationParams simParams{}; // beamWidth fixed at 256 (SimulationParams default)
     std::optional<hitboarder::LiveSimulationSnapshot> lastSnap;
     simParams.progressCallback = [this, levelId, &lastSnap](const hitboarder::LiveSimulationSnapshot& snap) {
         lastSnap = snap;

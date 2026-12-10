@@ -133,14 +133,6 @@
 			"description": "Display the Dan icon and Overall Difficulty directly on the level info page.",
 			"default": true
 		},
-		"beam-width": {
-			"type": "int",
-			"name": "Simulation Beam Width",
-			"description": "240 TPS pathfinder beam width (higher = more thorough, lower = faster).",
-			"default": 96,
-			"min": 32,
-			"max": 256
-		},
 		"show-graph-grid": {
 			"type": "bool",
 			"name": "Diff Graph Percentage Grid",

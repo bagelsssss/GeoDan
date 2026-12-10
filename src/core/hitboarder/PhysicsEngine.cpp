@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <span>
+#include <utility>
 #include <cmath>
 #include <sstream>
 #include <vector>
@@ -9,6 +11,26 @@
 namespace geodan::hitboarder {
 
 namespace {
+
+// Objects are stored sorted by minX (see LevelParser). A binary search on maxX is wrong for
+// that ordering, so query by minX and widen the lower bound by the widest object in the list.
+template <typename T>
+double maxWidthOf(std::span<T> v) {
+    double w = 0.0;
+    for (const auto& o : v) w = std::max(w, o.bounds.maxX - o.bounds.minX);
+    return w;
+}
+
+template <typename T>
+std::pair<T*, T*> rangeOverlappingX(std::span<T> v, double qMinX, double qMaxX, double maxWidth) {
+    T* first = v.data();
+    T* last = v.data() + v.size();
+    T* b = std::lower_bound(first, last, qMinX - maxWidth,
+        [](const T& o, double x) { return o.bounds.minX < x; });
+    T* e = std::upper_bound(b, last, qMaxX,
+        [](double x, const T& o) { return x < o.bounds.minX; });
+    return {b, e};
+}
 
 struct BeamBranch {
     PlayerState state{};
@@ -222,14 +244,8 @@ double findSafeCorridorY(
     const double minY = floorY + halfH + 6.0;
     const double maxY = std::max(ceilingY, 300.0) - halfH - 6.0;
 
-    auto itBegin = std::lower_bound(
-        allBorders.begin(), allBorders.end(), targetX - 24.0,
-        [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
-    );
-    auto itEnd = std::upper_bound(
-        itBegin, allBorders.end(), targetX + 36.0,
-        [](double x, const BorderBox& b) { return x < b.bounds.minX; }
-    );
+    const double maxW = maxWidthOf(allBorders);
+    auto [itBegin, itEnd] = rangeOverlappingX(allBorders, targetX - 24.0, targetX + 36.0, maxW);
 
     double bestY = std::clamp(currentY, minY, maxY);
     double bestScore = -1e9;
@@ -484,7 +500,8 @@ bool PhysicsEngine::stepTick(
 
             case Gamemode::Wave: {
                 const double waveDir = isHolding ? gSign : -gSign;
-                state.vy = vx * waveDir;
+                const double waveVyMul = state.isMini ? 2.0 : 1.0;
+                state.vy = vx * waveDir * waveVyMul;
                 state.y += state.vy * kDt;
                 state.isGrounded = false;
                 break;
@@ -570,7 +587,8 @@ bool PhysicsEngine::stepTick(
             }
             case Gamemode::Wave: {
                 const double waveDir = isHolding ? dSign : -dSign;
-                state.dualVy = vx * waveDir;
+                const double waveVyMul = state.isMini ? 2.0 : 1.0;
+                state.dualVy = vx * waveDir * waveVyMul;
                 state.dualY += state.dualVy * kDt;
                 state.dualIsGrounded = false;
                 break;
@@ -690,6 +708,14 @@ bool PhysicsEngine::stepTick(
             continue;
         }
 
+        // Wave: normal blocks are lethal on contact. Ground and ceiling are handled by the
+        // floor/ceiling clamps above, and passable platforms are safe (wiki: Portals, safe contact).
+        if (state.gamemode == Gamemode::Wave) {
+            if (border.kind == BorderKind::BluePassablePlatform) continue;
+            if (newInner.intersects(border.bounds)) return false;
+            continue;
+        }
+
         const bool canFloorSlide =
             !state.gravityFlipped ||
             state.gamemode == Gamemode::Ship ||
@@ -736,6 +762,24 @@ bool PhysicsEngine::stepTick(
         }
     }
 
+    // Dual: the second icon's spike contact is lethal too. Icons cannot collide with each other.
+    if (state.isDual) {
+        const AABB dualOuter = state.dualOuterHitbox();
+        for (const auto& border : localBorders) {
+            if (border.kind != BorderKind::RedLethal) continue;
+            AABB spikeCore{
+                border.bounds.minX + 3.0,
+                border.bounds.minY + 3.0,
+                border.bounds.maxX - 3.0,
+                border.bounds.maxY - 3.0
+            };
+            if (spikeCore.maxX > spikeCore.minX && spikeCore.maxY > spikeCore.minY &&
+                dualOuter.intersects(spikeCore)) {
+                return false;
+            }
+        }
+    }
+
     return true;
 }
 
@@ -744,6 +788,10 @@ void PhysicsEngine::solveLevel(
     const SimulationParams& params
 ) {
     summary.candidatePaths.clear();
+
+    const double maxBorderW = maxWidthOf(std::span<BorderBox>(summary.borders));
+    const double maxPortalW = maxWidthOf(std::span<PortalObject>(summary.portals));
+    const double maxInterW = maxWidthOf(std::span<InteractiveObject>(summary.interactives));
 
     // Stage 8: Resolve static/initial Group Move & Toggle triggers onto borders
     for (const auto& trig : summary.interactives) {
@@ -839,32 +887,9 @@ void PhysicsEngine::solveLevel(
             const double winMinX = branch.state.x - 45.0;
             const double winMaxX = branch.state.x + 280.0;
 
-            auto bBegin = std::lower_bound(
-                summary.borders.begin(), summary.borders.end(), winMinX,
-                [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
-            );
-            auto bEnd = std::upper_bound(
-                bBegin, summary.borders.end(), winMaxX,
-                [](double x, const BorderBox& b) { return x < b.bounds.minX; }
-            );
-
-            auto pBegin = std::lower_bound(
-                summary.portals.begin(), summary.portals.end(), winMinX,
-                [](const PortalObject& p, double x) { return p.bounds.maxX < x; }
-            );
-            auto pEnd = std::upper_bound(
-                pBegin, summary.portals.end(), winMaxX,
-                [](double x, const PortalObject& p) { return x < p.bounds.minX; }
-            );
-
-            auto iBegin = std::lower_bound(
-                summary.interactives.begin(), summary.interactives.end(), winMinX,
-                [](const InteractiveObject& o, double x) { return o.bounds.maxX < x; }
-            );
-            auto iEnd = std::upper_bound(
-                iBegin, summary.interactives.end(), winMaxX,
-                [](double x, const InteractiveObject& o) { return x < o.bounds.minX; }
-            );
+            auto [bBegin, bEnd] = rangeOverlappingX(std::span<BorderBox>(summary.borders), winMinX, winMaxX, maxBorderW);
+            auto [pBegin, pEnd] = rangeOverlappingX(std::span<PortalObject>(summary.portals), winMinX, winMaxX, maxPortalW);
+            auto [iBegin, iEnd] = rangeOverlappingX(std::span<InteractiveObject>(summary.interactives), winMinX, winMaxX, maxInterW);
 
             std::span<const BorderBox> localBorders(bBegin, bEnd);
             std::span<const PortalObject> localPortals(pBegin, pEnd);
@@ -872,6 +897,8 @@ void PhysicsEngine::solveLevel(
 
             double localCeiling = std::max(params.ceilingY, 330.0);
             for (const auto& b : localBorders) {
+                // Hazards must not raise the ceiling; only solid geometry does.
+                if (b.kind == BorderKind::RedLethal) continue;
                 if (b.bounds.maxY + 120.0 > localCeiling) {
                     localCeiling = b.bounds.maxY + 120.0;
                 }
@@ -1079,11 +1106,8 @@ void PhysicsEngine::solveLevel(
     for (const auto& branch : completed) {
         for (const auto& st : branch.timeline) {
             const AABB outer = st.outerHitbox();
-            auto it = std::lower_bound(
-                summary.borders.begin(), summary.borders.end(), outer.minX - 60.0,
-                [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
-            );
-            for (; it != summary.borders.end() && it->bounds.minX <= outer.maxX + 60.0; ++it) {
+            auto [cBegin, cEnd] = rangeOverlappingX(std::span<BorderBox>(summary.borders), outer.minX - 60.0, outer.maxX + 60.0, maxBorderW);
+            for (auto it = cBegin; it != cEnd; ++it) {
                 const double dx = std::max({0.0, it->bounds.minX - outer.maxX, outer.minX - it->bounds.maxX});
                 const double dy = std::max({0.0, it->bounds.minY - outer.maxY, outer.minY - it->bounds.maxY});
                 const double dist = std::hypot(dx, dy);

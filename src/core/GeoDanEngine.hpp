@@ -16,11 +16,10 @@
 
 namespace geodan {
 
-inline constexpr uint32_t kAlgorithmVersion = 4;
+inline constexpr uint32_t kAlgorithmVersion = 7;
 
 struct AnalysisRequestOptions {
     bool forceRecompute = false;
-    uint32_t beamWidth = 256;
     std::string audioFilePath;
 };
 
