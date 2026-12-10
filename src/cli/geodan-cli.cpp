@@ -92,8 +92,13 @@ int main(int argc, char** argv) {
 
         std::cout << std::fixed << std::setprecision(2);
         std::cout << "Level:              " << res.hitboarder.metadata.levelName << "\n";
-        std::cout << "Dan Score:          " << res.dan.danScore << " (" << res.dan.displayLabel << ")\n";
-        std::cout << "Badge Asset:        " << res.dan.badgeFilename << "\n";
+        if (res.dan.isValid) {
+            std::cout << "Dan Score:          " << res.dan.danScore << " (" << res.dan.displayLabel << ")\n";
+            std::cout << "Badge Asset:        " << res.dan.badgeFilename << "\n";
+        } else {
+            std::cout << "Dan Score:          not rated\n";
+            std::cout << "Status:             " << res.hitboarder.statusMessage << "\n";
+        }
         std::cout << "Overall Difficulty: " << res.gdodcd.overallDemand << "\n";
         std::cout << "Main Skillset:      " << gdodcd::skillsetName(res.gdodcd.mainSkillset) << "\n";
         std::cout << "Length:             " << gdodcd::lengthTagName(res.gdodcd.lengthTag) << "\n";

@@ -16,7 +16,7 @@
 
 namespace geodan {
 
-inline constexpr uint32_t kAlgorithmVersion = 5;
+inline constexpr uint32_t kAlgorithmVersion = 6;
 
 struct AnalysisRequestOptions {
     std::string audioFilePath;

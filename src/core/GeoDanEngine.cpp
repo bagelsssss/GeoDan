@@ -189,6 +189,16 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
     result.gdodcd = gdodcd::GDodcdAnalyzer::analyze(result.hitboarder, result.memory, gdOptions);
     result.dan = dan::DanAnalyzer::analyze(result.hitboarder, result.memory);
 
+    // A run that needed the trigger-bypass fallback has teleported segments with no inputs.
+    // Those segments would otherwise show up as a flat, falsely confident rating, so suppress it.
+    if (result.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers) {
+        result.hitboarder.statusMessage =
+            "Not rated: part of this level could not be simulated and was estimated (low confidence).";
+        result.dan = dan::DanResult{};
+        result.dan.isValid = false;
+        result.dan.statusMessage = result.hitboarder.statusMessage;
+    }
+
     {
         std::lock_guard lock(m_cacheMutex);
         m_cache[CacheKey{levelId, objHash, kAlgorithmVersion}] = result;
