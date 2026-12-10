@@ -1,6 +1,7 @@
 #include "../core/hitboarder/HitboarderAnalyzer.hpp"
 #include "../core/memory/MemoryAnalyzer.hpp"
 #include "../core/gdodcd/GDodcdAnalyzer.hpp"
+#include "../core/dan/DanAnalyzer.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -11,6 +12,7 @@
 using namespace geodan::hitboarder;
 using namespace geodan::memory;
 using namespace geodan::gdodcd;
+using namespace geodan::dan;
 
 int main(int argc, char** argv) {
     std::string rawLevel =
@@ -24,7 +26,7 @@ int main(int argc, char** argv) {
         "1,8,2,1140,3,15;"         // Floor spike in Wave
         "1,1,2,1350,3,15;";        // End marker
 
-    std::string levelName = "Synthetic_GDodcd_Test";
+    std::string levelName = "Synthetic_Full_Pipeline";
 
     if (argc > 1) {
         std::ifstream file(argv[1]);
@@ -38,36 +40,26 @@ int main(int argc, char** argv) {
         levelName = argv[1];
     }
 
+    // Stage 1: Hitboarder Analyzer
     HitboarderSummary hb = HitboarderAnalyzer::analyze(rawLevel, 0, levelName);
+    // Stage 2: Memory Analyzer
     MemoryReport mem = MemoryAnalyzer::analyze(hb);
+    // Stage 3 & Stage 4: Independent Parallel Engines
     GDodcdProfile gdodcd = GDodcdAnalyzer::analyze(hb, mem);
+    DanResult dan = DanAnalyzer::analyze(hb, mem);
 
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "=== GeoDan Pipeline: Stages 1 -> 3 (GDodc'd Profile) ===\n";
+    std::cout << "=== GeoDan Full 4-Stage Pipeline Verification ===\n";
     std::cout << "Level:               " << hb.metadata.levelName << "\n";
-    std::cout << "Overall Difficulty:  " << gdodcd.overallDemand << " (Demand)\n";
+    std::cout << "Dan Score:           " << dan.danScore << " (" << dan.displayLabel << ")\n";
+    std::cout << "Dan Badge Asset:     " << dan.badgeFilename << "\n";
+    std::cout << "Overall Difficulty:  " << gdodcd.overallDemand << " (GDodc'd Demand)\n";
     std::cout << "Main Skillset:       " << skillsetName(gdodcd.mainSkillset) << "\n";
     if (gdodcd.hasSecondarySkillset) {
         std::cout << "Secondary Skillset:  " << skillsetName(gdodcd.secondarySkillset) << "\n";
     }
     std::cout << "Length Tag:          " << lengthTagName(gdodcd.lengthTag) << "\n";
-    std::cout << "Style Tags:          ";
-    if (gdodcd.styleTags.empty()) {
-        std::cout << "None";
-    } else {
-        for (size_t i = 0; i < gdodcd.styleTags.size(); ++i) {
-            if (i > 0) std::cout << ", ";
-            std::cout << styleTagName(gdodcd.styleTags[i]);
-        }
-    }
-    std::cout << "\n\nSkillset Breakdown:\n";
-    for (const auto& bar : gdodcd.skillsetScores) {
-        if (bar.id == SkillsetId::Overall) continue;
-        if (bar.score > 0.05) {
-            std::cout << "  - " << std::left << std::setw(14) << skillsetName(bar.id)
-                      << ": " << bar.score << "\n";
-        }
-    }
+    std::cout << "Non-Sightreadable:   " << (mem.isNonSightreadable ? "YES" : "NO") << "\n";
 
     return 0;
 }

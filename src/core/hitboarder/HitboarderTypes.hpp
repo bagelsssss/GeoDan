@@ -54,11 +54,11 @@ inline constexpr double speedMultiplier(SpeedTier speed) noexcept {
 }
 
 enum class BorderKind : uint8_t {
-    RedLethal = 0,          // Spikes, saws, lethal slopes/monsters
-    BlueSolid,              // Standard solid blocks/platforms
-    BlueHBlockSolid,        // Solid marked with H-block (allows head bumps in Cube/Robot)
-    BluePassablePlatform,   // One-way top platform (slab/bridge)
-    BlueSlope               // 45-deg / 26.5-deg ramp
+    RedLethal = 0,
+    BlueSolid,
+    BlueHBlockSolid,
+    BluePassablePlatform,
+    BlueSlope
 };
 
 enum class PortalKind : uint8_t {
@@ -135,8 +135,8 @@ struct BorderBox {
     double rotationDeg = 0.0;
     int32_t groupId = 0;
     bool isInvisibleOrAlphaZero = false;
-    bool isReachable = false;           // Populated in Step 3 reachability pass
-    double minPlayerClearance = 1e9;    // Closest distance to simulated player hitbox
+    bool isReachable = false;
+    double minPlayerClearance = 1e9;
 };
 
 struct PortalObject {
@@ -144,7 +144,7 @@ struct PortalObject {
     int32_t objectId = 0;
     PortalKind kind = PortalKind::None;
     AABB bounds{};
-    int32_t linkId = 0;                 // Used for paired teleport portals
+    int32_t linkId = 0;
 };
 
 struct InteractiveObject {
@@ -161,8 +161,8 @@ struct LevelMetadata {
     int64_t levelId = 0;
     uint64_t objectHash = 0;
     std::string levelName;
-    bool isPlatformer = false;          // kA22 / platformer mode flag
-    bool startsTwoPlayer = false;       // kA10 / 2P mode flag
+    bool isPlatformer = false;
+    bool startsTwoPlayer = false;
     Gamemode startingGamemode = Gamemode::Cube;
     SpeedTier startingSpeed = SpeedTier::Normal1x;
     bool startsMini = false;
@@ -196,7 +196,6 @@ struct PlayerState {
         return AABB{x - half, y - half, x + half, y + half};
     }
 
-    // Inner solid-collision core hitbox (used for cube/robot/ball/spider front wall crashes)
     [[nodiscard]] AABB innerSolidHitbox() const noexcept {
         const double half = isMini ? 2.7 : 4.5;
         return AABB{x - half, y - half, x + half, y + half};
@@ -211,15 +210,20 @@ struct InputWindow {
     Gamemode gamemode = Gamemode::Cube;
     bool isHoldAction = false;
     bool isOrbOrPad = false;
-    double windowDurationMs = 0.0;      // Tightness of valid input window
-    double nearestHazardDist = 1e9;     // Distance to closest reachable Red/fatal border
+    uint32_t validTickSpan = 1;
+    double windowDurationMs = 4.167;
+    double rollingCps = 0.0;
+    double nearestHazardDist = 1e9;
 };
 
 struct CandidatePath {
     uint32_t pathId = 0;
     bool reachesEnd = false;
     bool collectsCoin = false;
+    bool isLikelySecretWay = false;
     double totalStrain = 0.0;
+    double peakCps = 0.0;
+    double averageCps = 0.0;
     std::vector<PlayerState> timeline;
     std::vector<InputWindow> inputWindows;
 };

@@ -12,6 +12,7 @@ set(GEODAN_CORE_SOURCES
     src/core/hitboarder/HitboarderAnalyzer.cpp
     src/core/memory/MemoryAnalyzer.cpp
     src/core/gdodcd/GDodcdAnalyzer.cpp
+    src/core/dan/DanAnalyzer.cpp
 )
 
 if(WIN32 OR ANDROID OR APPLE)
