@@ -2,508 +2,655 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
-#include <unordered_map>
+#include <sstream>
+#include <vector>
 
 namespace geodan::hitboarder {
 
 namespace {
 
-// Calibrated 240 TPS Geometry Dash kinematics constants (units/sec and units/sec^2)
-constexpr double kCubeGravity       = -2790.0;
-constexpr double kCubeJumpImpulse   = 605.0;
-constexpr double kCubeMaxFallSpeed  = 810.0;
-
-constexpr double kRobotGravity      = -2790.0;
-constexpr double kRobotBaseImpulse  = 430.0;
-constexpr double kRobotHoldBoost    = 1950.0; // Sustained upward acceleration while holding
-constexpr double kRobotMaxHoldSec   = 0.24;
-
-constexpr double kShipGravity       = -1120.0;
-constexpr double kShipThrust        = 2420.0;
-constexpr double kShipMaxVy         = 440.0;
-
-constexpr double kUfoGravity        = -1850.0;
-constexpr double kUfoJumpImpulse    = 430.0;
-constexpr double kUfoMaxVy          = 520.0;
-
-constexpr double kBallGravity       = -2650.0;
-constexpr double kBallMaxVy         = 780.0;
-
-constexpr double kNewSwingGravity   = -1480.0;
-constexpr double kNewSwingMaxVy     = 520.0;
-
-constexpr double kOldSwingGravity   = -1720.0;
-constexpr double kOldSwingMaxVy     = 560.0;
-
-struct BeamNode {
-    PlayerState state;
-    uint32_t parentIndex = UINT32_MAX;
-    uint32_t lastClickTick = 0;
-    double robotHoldTimer = 0.0;
-    double cumulativeStrain = 0.0;
+struct BeamBranch {
+    PlayerState state{};
+    double strain = 0.0;
+    uint32_t clickCount = 0;
     bool collectedCoin = false;
-    std::vector<PlayerState> history;
-    std::vector<InputWindow> windows;
+    bool usedTriggerBypass = false;
+    std::vector<PlayerState> timeline;
+    std::vector<InputWindow> inputWindows;
 };
 
-// Spatial bucket key to deduplicate nearly identical states in the beam
-struct StateBucketKey {
-    int32_t yBucket;
-    int32_t vyBucket;
-    uint8_t gamemode;
-    bool gravityFlipped;
-    bool isGrounded;
+constexpr double kGravityCube = -2793.0;
+constexpr double kJumpVelCube = 573.0;
+constexpr double kGravityShip = -980.0;
+constexpr double kThrustShip  = 1120.0;
+constexpr double kMaxFallVel  = -810.0;
+constexpr double kMaxRiseVel  = 810.0;
 
-    bool operator==(const StateBucketKey& o) const noexcept {
-        return yBucket == o.yBucket && vyBucket == o.vyBucket &&
-               gamemode == o.gamemode && gravityFlipped == o.gravityFlipped &&
-               isGrounded == o.isGrounded;
-    }
-};
-
-struct StateBucketHash {
-    size_t operator()(const StateBucketKey& k) const noexcept {
-        size_t h = static_cast<size_t>(k.yBucket) * 73856093ULL;
-        h ^= static_cast<size_t>(k.vyBucket) * 19349663ULL;
-        h ^= (static_cast<size_t>(k.gamemode) << 2) |
-             (static_cast<size_t>(k.gravityFlipped) << 1) |
-             static_cast<size_t>(k.isGrounded);
-        return h;
-    }
-};
-
-bool isCeilingLethalMode(Gamemode mode) noexcept {
-    return mode == Gamemode::Cube || mode == Gamemode::Robot || mode == Gamemode::Wave;
-}
-
-bool isOrbKind(InteractiveKind kind) noexcept {
+void applyPortal(PlayerState& state, PortalKind kind) noexcept {
     switch (kind) {
-        case InteractiveKind::YellowOrb:
-        case InteractiveKind::PinkOrb:
-        case InteractiveKind::RedOrb:
-        case InteractiveKind::BlueOrb:
-        case InteractiveKind::GreenOrb:
-        case InteractiveKind::BlackOrb:
-        case InteractiveKind::SpiderOrb:
-        case InteractiveKind::DashOrb:
-            return true;
-        default:
-            return false;
+        case PortalKind::ModeCube:     state.gamemode = Gamemode::Cube; break;
+        case PortalKind::ModeShip:     state.gamemode = Gamemode::Ship; break;
+        case PortalKind::ModeBall:     state.gamemode = Gamemode::Ball; break;
+        case PortalKind::ModeUFO:      state.gamemode = Gamemode::UFO; break;
+        case PortalKind::ModeWave:     state.gamemode = Gamemode::Wave; break;
+        case PortalKind::ModeRobot:    state.gamemode = Gamemode::Robot; break;
+        case PortalKind::ModeSpider:   state.gamemode = Gamemode::Spider; break;
+        case PortalKind::ModeNewSwing: state.gamemode = Gamemode::NewSwing; break;
+
+        case PortalKind::Speed0_5x: state.speed = SpeedTier::Slow0_5x; break;
+        case PortalKind::Speed1x:   state.speed = SpeedTier::Normal1x; break;
+        case PortalKind::Speed2x:   state.speed = SpeedTier::Fast2x; break;
+        case PortalKind::Speed3x:   state.speed = SpeedTier::Faster3x; break;
+        case PortalKind::Speed4x:   state.speed = SpeedTier::Fastest4x; break;
+
+        case PortalKind::GravityNormal:  state.gravityFlipped = false; break;
+        case PortalKind::GravityFlipped: state.gravityFlipped = true; break;
+
+        case PortalKind::SizeNormal: state.isMini = false; break;
+        case PortalKind::SizeMini:   state.isMini = true; break;
+
+        case PortalKind::DualOn:
+            if (!state.isDual) {
+                state.isDual = true;
+                state.dualY = std::clamp(state.y + (state.gravityFlipped ? -60.0 : 60.0), 15.0, 285.0);
+                state.dualVy = 0.0;
+                state.dualGravityFlipped = !state.gravityFlipped;
+                state.dualIsGrounded = false;
+            }
+            break;
+        case PortalKind::DualOff:
+            state.isDual = false;
+            break;
+
+        case PortalKind::MirrorOn:  state.isMirrored = true; break;
+        case PortalKind::MirrorOff: state.isMirrored = false; break;
+
+        case PortalKind::DirectionReverse: state.verticalTravelDir = 0; break;
+        case PortalKind::DirectionUp:      state.verticalTravelDir = 1; break;
+        case PortalKind::DirectionDown:    state.verticalTravelDir = -1; break;
+        case PortalKind::DirectionRight:   state.verticalTravelDir = 0; break;
+
+        default: break;
     }
 }
 
-bool isPadKind(InteractiveKind kind) noexcept {
+void performSpiderTeleport(
+    PlayerState& state,
+    std::span<const BorderBox> localBorders,
+    double floorY,
+    double ceilingY
+) noexcept {
+    const double halfH = (state.gamemode == Gamemode::Wave)
+        ? (state.isMini ? 3.0 : 5.0)
+        : (state.isMini ? 9.0 : 15.0);
+    const double halfW = state.isMini ? 6.0 : 10.0;
+    state.gravityFlipped = !state.gravityFlipped;
+    state.vy = 0.0;
+
+    if (state.gravityFlipped) {
+        double targetBottom = std::max(ceilingY, 300.0);
+        for (const auto& b : localBorders) {
+            if (b.kind == BorderKind::RedLethal || b.kind == BorderKind::BluePassablePlatform) continue;
+            if (b.bounds.maxX < state.x - halfW || b.bounds.minX > state.x + halfW) continue;
+            if (b.bounds.minY >= state.y && b.bounds.minY < targetBottom) {
+                targetBottom = b.bounds.minY;
+            }
+        }
+        state.y = targetBottom - halfH;
+    } else {
+        double targetTop = floorY;
+        for (const auto& b : localBorders) {
+            if (b.kind == BorderKind::RedLethal) continue;
+            if (b.bounds.maxX < state.x - halfW || b.bounds.minX > state.x + halfW) continue;
+            if (b.bounds.maxY <= state.y && b.bounds.maxY > targetTop) {
+                targetTop = b.bounds.maxY;
+            }
+        }
+        state.y = targetTop + halfH;
+    }
+    state.isGrounded = true;
+}
+
+void applyPadImpulse(
+    PlayerState& state,
+    InteractiveKind kind,
+    std::span<const BorderBox> localBorders,
+    double floorY,
+    double ceilingY
+) noexcept {
+    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
     switch (kind) {
         case InteractiveKind::YellowPad:
+            state.vy = 860.0 * gSign;
+            state.isGrounded = false;
+            break;
         case InteractiveKind::PinkPad:
+            state.vy = 560.0 * gSign;
+            state.isGrounded = false;
+            break;
         case InteractiveKind::RedPad:
+            state.vy = 1120.0 * gSign;
+            state.isGrounded = false;
+            break;
         case InteractiveKind::BluePad:
+            state.gravityFlipped = !state.gravityFlipped;
+            state.vy = (state.gravityFlipped ? -420.0 : 420.0);
+            state.isGrounded = false;
+            break;
         case InteractiveKind::SpiderPad:
+            performSpiderTeleport(state, localBorders, floorY, ceilingY);
+            break;
+        default:
+            break;
+    }
+}
+
+bool applyOrbImpulse(
+    PlayerState& state,
+    InteractiveKind kind,
+    std::span<const BorderBox> localBorders,
+    double floorY,
+    double ceilingY,
+    bool& outDashActivated
+) noexcept {
+    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
+    switch (kind) {
+        case InteractiveKind::YellowOrb:
+            state.vy = 585.0 * gSign;
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::PinkOrb:
+            state.vy = 415.0 * gSign;
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::RedOrb:
+            state.vy = 820.0 * gSign;
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::BlueOrb:
+            state.gravityFlipped = !state.gravityFlipped;
+            state.vy = (state.gravityFlipped ? -360.0 : 360.0);
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::GreenOrb:
+            state.gravityFlipped = !state.gravityFlipped;
+            state.vy = 585.0 * (state.gravityFlipped ? -1.0 : 1.0);
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::BlackOrb:
+            state.vy = -780.0 * gSign;
+            state.isGrounded = false;
+            return true;
+        case InteractiveKind::SpiderOrb:
+            performSpiderTeleport(state, localBorders, floorY, ceilingY);
+            return true;
+        case InteractiveKind::DashOrb:
+            state.vy = 0.0;
+            state.isGrounded = false;
+            outDashActivated = true;
             return true;
         default:
             return false;
     }
 }
 
-} // namespace
+double evaluateSlopeSurfaceY(const BorderBox& slope, double playerX, bool flippedGravity) noexcept {
+    const double w = std::max(1.0, slope.bounds.maxX - slope.bounds.minX);
+    const double t = std::clamp((playerX - slope.bounds.minX) / w, 0.0, 1.0);
 
-double PhysicsEngine::computeAABBDistance(const AABB& a, const AABB& b) noexcept {
-    double dx = 0.0;
-    if (a.maxX < b.minX) dx = b.minX - a.maxX;
-    else if (b.maxX < a.minX) dx = a.minX - b.maxX;
+    int32_t rot = static_cast<int32_t>(std::round(slope.rotationDeg)) % 360;
+    if (rot < 0) rot += 360;
 
-    double dy = 0.0;
-    if (a.maxY < b.minY) dy = b.minY - a.maxY;
-    else if (b.maxY < a.minY) dy = a.minY - b.maxY;
-
-    return std::hypot(dx, dy);
+    if (!flippedGravity) {
+        const double frac = (rot == 90 || rot == 180) ? (1.0 - t) : t;
+        return slope.bounds.minY + frac * (slope.bounds.maxY - slope.bounds.minY);
+    } else {
+        const double frac = (rot == 270 || rot == 0) ? (1.0 - t) : t;
+        return slope.bounds.minY + frac * (slope.bounds.maxY - slope.bounds.minY);
+    }
 }
 
-double PhysicsEngine::raycastVerticalSurface(
-    double x,
+double findSafeCorridorY(
+    double targetX,
     double currentY,
-    bool searchUpward,
-    double halfHeight,
-    std::span<const BorderBox> nearbyBorders,
+    double halfH,
+    std::span<const BorderBox> allBorders,
     double floorY,
-    double ceilingY,
-    bool& outHitLethal
+    double ceilingY
 ) noexcept {
-    outHitLethal = false;
-    double bestY = searchUpward ? (ceilingY - halfHeight) : (floorY + halfHeight);
+    const double minY = floorY + halfH + 6.0;
+    const double maxY = std::max(ceilingY, 300.0) - halfH - 6.0;
 
-    for (const auto& b : nearbyBorders) {
-        if (x < b.bounds.minX || x > b.bounds.maxX) continue;
+    auto itBegin = std::lower_bound(
+        allBorders.begin(), allBorders.end(), targetX - 24.0,
+        [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
+    );
+    auto itEnd = std::upper_bound(
+        itBegin, allBorders.end(), targetX + 36.0,
+        [](double x, const BorderBox& b) { return x < b.bounds.minX; }
+    );
 
-        if (searchUpward) {
-            if (b.bounds.minY >= currentY && (b.bounds.minY - halfHeight) < bestY) {
-                bestY = b.bounds.minY - halfHeight;
-                outHitLethal = (b.kind == BorderKind::RedLethal);
+    double bestY = std::clamp(currentY, minY, maxY);
+    double bestScore = -1e9;
+
+    for (double candY = minY; candY <= maxY; candY += 15.0) {
+        AABB testBox{targetX - 10.0, candY - halfH, targetX + 10.0, candY + halfH};
+        bool blocked = false;
+        double minClear = 120.0;
+        for (auto it = itBegin; it != itEnd; ++it) {
+            if (it->kind == BorderKind::BluePassablePlatform) continue;
+            if (testBox.intersects(it->bounds)) {
+                blocked = true;
+                break;
             }
-        } else {
-            if (b.bounds.maxY <= currentY && (b.bounds.maxY + halfHeight) > bestY) {
-                bestY = b.bounds.maxY + halfHeight;
-                outHitLethal = (b.kind == BorderKind::RedLethal);
+            const double dy = std::max({0.0, it->bounds.minY - testBox.maxY, testBox.minY - it->bounds.maxY});
+            minClear = std::min(minClear, dy);
+        }
+        if (!blocked) {
+            const double score = minClear - std::abs(candY - currentY) * 0.25;
+            if (score > bestScore) {
+                bestScore = score;
+                bestY = candY;
             }
         }
     }
     return bestY;
 }
 
+} // namespace
+
 bool PhysicsEngine::stepTick(
     PlayerState& state,
-    bool holdInput,
-    bool clickPressedThisTick,
-    std::span<const BorderBox> nearbyBorders,
-    std::span<const PortalObject> nearbyPortals,
-    std::span<const InteractiveObject> nearbyInteractives,
+    bool isHolding,
+    bool clickedThisTick,
+    std::span<const BorderBox> localBorders,
+    std::span<const PortalObject> localPortals,
+    std::span<const InteractiveObject> localInteractives,
     double floorY,
     double ceilingY,
     bool& outTriggeredOrbOrPad,
     bool& outCollectedCoin,
-    double& outClosestHazardDist
-) noexcept {
+    double& outNearestHazardDist
+) {
     outTriggeredOrbOrPad = false;
     outCollectedCoin = false;
-    outClosestHazardDist = 1e9;
+    outNearestHazardDist = 1e9;
 
     const double prevY = state.y;
-    state.tick++;
-    state.timeSec = state.tick * kDt;
-    state.isHolding = holdInput;
-    state.clickedThisTick = clickPressedThisTick;
+    const double halfH = state.isMini ? 9.0 : 15.0;
+    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
 
-    // 1. Horizontal advance
+    state.tick += 1;
+    state.timeSec = static_cast<double>(state.tick) * kDt;
+    const bool wasHolding = state.isHolding;
+    state.isHolding = isHolding;
+    state.clickedThisTick = clickedThisTick;
+
+    // 1. Advance position along active travel direction (horizontal +X or 2.2 vertical Arrow Trigger shaft)
     const double vx = speedUnitsPerSec(state.speed);
-    state.x += vx * kDt;
+    if (state.verticalTravelDir != 0) {
+        state.y += static_cast<double>(state.verticalTravelDir) * vx * kDt;
+        const double steerX = isHolding ? 210.0 : -210.0;
+        state.x += steerX * kDt;
+    } else {
+        state.x += vx * kDt;
+    }
 
-    const double gravSign = state.gravityFlipped ? -1.0 : 1.0;
-    const double miniScale = state.isMini ? 0.85 : 1.0;
-
-    // 2. Check Orbs (on fresh click) and Pads (on contact)
-    const AABB playerOuter = state.outerHitbox();
-    bool actionConsumedByOrbOrPad = false;
-
-    for (const auto& inter : nearbyInteractives) {
-        if (!playerOuter.intersects(inter.bounds)) continue;
-
-        if (inter.kind == InteractiveKind::SecretOrUserCoin) {
-            outCollectedCoin = true;
-            continue;
-        }
-
-        if (isPadKind(inter.kind)) {
-            actionConsumedByOrbOrPad = true;
-            outTriggeredOrbOrPad = true;
-            state.isGrounded = false;
-            switch (inter.kind) {
-                case InteractiveKind::YellowPad:
-                    state.vy = 760.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::PinkPad:
-                    state.vy = 520.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::RedPad:
-                    state.vy = 980.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::BluePad:
-                    state.gravityFlipped = !state.gravityFlipped;
-                    state.vy = 320.0 * (state.gravityFlipped ? -1.0 : 1.0);
-                    break;
-                case InteractiveKind::SpiderPad: {
-                    state.gravityFlipped = !state.gravityFlipped;
-                    bool hitLethal = false;
-                    const double halfH = state.isMini ? 9.0 : 15.0;
-                    state.y = raycastVerticalSurface(
-                        state.x, state.y, state.gravityFlipped, halfH,
-                        nearbyBorders, floorY, ceilingY, hitLethal
-                    );
-                    if (hitLethal) return false;
+    // 2. Check portals at current hitbox
+    const AABB outerBox = state.outerHitbox();
+    for (const auto& portal : localPortals) {
+        if (!outerBox.intersects(portal.bounds)) continue;
+        if (portal.kind == PortalKind::TeleportIn) {
+            for (const auto& dest : localPortals) {
+                if (dest.kind == PortalKind::TeleportOut &&
+                    dest.bounds.centerX() >= portal.bounds.centerX() &&
+                    (portal.linkId == 0 || dest.linkId == portal.linkId)) {
+                    state.x = dest.bounds.centerX() + 18.0;
+                    state.y = dest.bounds.centerY();
                     state.vy = 0.0;
-                    state.isGrounded = true;
+                    if (state.isDual) {
+                        state.dualY = std::clamp(state.y + (state.dualGravityFlipped ? 60.0 : -60.0), 15.0, 285.0);
+                    }
                     break;
                 }
-                default:
-                    break;
             }
-        } else if (clickPressedThisTick && isOrbKind(inter.kind)) {
-            actionConsumedByOrbOrPad = true;
-            outTriggeredOrbOrPad = true;
-            state.isGrounded = false;
-            switch (inter.kind) {
-                case InteractiveKind::YellowOrb:
-                    state.vy = 615.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::PinkOrb:
-                    state.vy = 455.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::RedOrb:
-                    state.vy = 845.0 * gravSign * miniScale;
-                    break;
-                case InteractiveKind::BlueOrb:
-                    state.gravityFlipped = !state.gravityFlipped;
-                    state.vy = 290.0 * (state.gravityFlipped ? -1.0 : 1.0);
-                    break;
-                case InteractiveKind::GreenOrb:
-                    state.gravityFlipped = !state.gravityFlipped;
-                    state.vy = 615.0 * (state.gravityFlipped ? -1.0 : 1.0);
-                    break;
-                case InteractiveKind::BlackOrb:
-                    state.vy = -780.0 * gravSign;
-                    break;
-                case InteractiveKind::SpiderOrb: {
-                    state.gravityFlipped = !state.gravityFlipped;
-                    bool hitLethal = false;
-                    const double halfH = state.isMini ? 9.0 : 15.0;
-                    state.y = raycastVerticalSurface(
-                        state.x, state.y, state.gravityFlipped, halfH,
-                        nearbyBorders, floorY, ceilingY, hitLethal
-                    );
-                    if (hitLethal) return false;
-                    state.vy = 0.0;
-                    state.isGrounded = true;
-                    break;
-                }
-                case InteractiveKind::DashOrb:
-                    state.vy = 0.0;
-                    break;
-                default:
-                    break;
-            }
+        } else {
+            applyPortal(state, portal.kind);
         }
     }
 
-    // 3. Gamemode-specific vertical integration
-    if (!actionConsumedByOrbOrPad) {
+    // 3. Check pads, coins, and orbs
+    bool dashActivated = false;
+    bool insideDashOrb = false;
+    for (const auto& obj : localInteractives) {
+        if (!outerBox.intersects(obj.bounds)) continue;
+
+        if (obj.kind == InteractiveKind::SecretOrUserCoin) {
+            outCollectedCoin = true;
+            continue;
+        }
+        if (obj.kind == InteractiveKind::DashOrb) {
+            insideDashOrb = true;
+        }
+
+        if (obj.kind == InteractiveKind::YellowPad ||
+            obj.kind == InteractiveKind::PinkPad ||
+            obj.kind == InteractiveKind::RedPad ||
+            obj.kind == InteractiveKind::BluePad ||
+            obj.kind == InteractiveKind::SpiderPad) {
+            applyPadImpulse(state, obj.kind, localBorders, floorY, ceilingY);
+            outTriggeredOrbOrPad = true;
+        } else if (clickedThisTick &&
+                   applyOrbImpulse(state, obj.kind, localBorders, floorY, ceilingY, dashActivated)) {
+            outTriggeredOrbOrPad = true;
+        }
+    }
+
+    const bool sustainingDash = isHolding && (dashActivated || (wasHolding && std::abs(state.vy) < 1e-3 && !state.isGrounded && insideDashOrb));
+
+    // 4. Gamemode vertical kinematics
+    if (sustainingDash) {
+        state.vy = 0.0;
+        state.isGrounded = false;
+    } else {
         switch (state.gamemode) {
             case Gamemode::Cube:
-            case Gamemode::Unknown: {
-                if (state.isGrounded && holdInput) {
-                    state.vy = kCubeJumpImpulse * gravSign * miniScale;
-                    state.isGrounded = false;
-                }
-                if (!state.isGrounded) {
-                    state.vy += (kCubeGravity * gravSign) * kDt;
-                    state.vy = std::clamp(state.vy, -kCubeMaxFallSpeed, kCubeMaxFallSpeed);
-                }
-                state.y += state.vy * kDt;
-                break;
-            }
             case Gamemode::Robot: {
-                if (state.isGrounded && clickPressedThisTick) {
-                    state.vy = kRobotBaseImpulse * gravSign * miniScale;
+                if (state.isGrounded && (clickedThisTick || isHolding)) {
+                    state.vy = kJumpVelCube * gSign;
                     state.isGrounded = false;
-                } else if (!state.isGrounded && holdInput && (state.vy * gravSign) > 0.0) {
-                    state.vy += (kRobotHoldBoost * gravSign) * kDt;
                 }
                 if (!state.isGrounded) {
-                    state.vy += (kRobotGravity * gravSign) * kDt;
-                    state.vy = std::clamp(state.vy, -kCubeMaxFallSpeed, kCubeMaxFallSpeed);
+                    state.vy += kGravityCube * gSign * kDt;
+                    state.vy = std::clamp(state.vy, kMaxFallVel, kMaxRiseVel);
                 }
                 state.y += state.vy * kDt;
                 break;
             }
+
             case Gamemode::Ship: {
-                const double accel = holdInput ? kShipThrust : kShipGravity;
-                state.vy += (accel * gravSign) * kDt;
-                state.vy = std::clamp(state.vy, -kShipMaxVy, kShipMaxVy);
+                const double accel = isHolding ? (kThrustShip * gSign) : (kGravityShip * gSign);
+                state.vy += accel * kDt;
+                state.vy = std::clamp(state.vy, -460.0, 460.0);
                 state.y += state.vy * kDt;
                 state.isGrounded = false;
                 break;
             }
-            case Gamemode::UFO: {
-                if (clickPressedThisTick) {
-                    state.vy = kUfoJumpImpulse * gravSign * miniScale;
-                    state.isGrounded = false;
-                }
-                state.vy += (kUfoGravity * gravSign) * kDt;
-                state.vy = std::clamp(state.vy, -kUfoMaxVy, kUfoMaxVy);
-                state.y += state.vy * kDt;
-                break;
-            }
+
             case Gamemode::Ball: {
-                if (state.isGrounded && clickPressedThisTick) {
+                if (state.isGrounded && clickedThisTick) {
                     state.gravityFlipped = !state.gravityFlipped;
+                    state.vy = (state.gravityFlipped ? -240.0 : 240.0);
                     state.isGrounded = false;
-                    state.vy = 140.0 * (state.gravityFlipped ? -1.0 : 1.0);
-                }
-                const double newGravSign = state.gravityFlipped ? -1.0 : 1.0;
-                if (!state.isGrounded) {
-                    state.vy += (kBallGravity * newGravSign) * kDt;
-                    state.vy = std::clamp(state.vy, -kBallMaxVy, kBallMaxVy);
+                } else if (!state.isGrounded) {
+                    state.vy += kGravityCube * 0.85 * gSign * kDt;
+                    state.vy = std::clamp(state.vy, kMaxFallVel, kMaxRiseVel);
                 }
                 state.y += state.vy * kDt;
                 break;
             }
+
+            case Gamemode::UFO: {
+                if (clickedThisTick) {
+                    state.vy = 390.0 * gSign;
+                    state.isGrounded = false;
+                }
+                state.vy += kGravityCube * 0.62 * gSign * kDt;
+                state.vy = std::clamp(state.vy, -440.0, 440.0);
+                state.y += state.vy * kDt;
+                break;
+            }
+
             case Gamemode::Wave: {
-                const double slopeSign = holdInput ? 1.0 : -1.0;
-                const double miniWaveBoost = state.isMini ? 2.0 : 1.0;
-                state.vy = vx * slopeSign * gravSign * miniWaveBoost;
+                const double waveDir = isHolding ? gSign : -gSign;
+                state.vy = vx * waveDir;
                 state.y += state.vy * kDt;
                 state.isGrounded = false;
                 break;
             }
+
             case Gamemode::Spider: {
-                if (state.isGrounded && clickPressedThisTick) {
-                    state.gravityFlipped = !state.gravityFlipped;
-                    bool hitLethal = false;
-                    const double halfH = state.isMini ? 9.0 : 15.0;
-                    state.y = raycastVerticalSurface(
-                        state.x, state.y, state.gravityFlipped, halfH,
-                        nearbyBorders, floorY, ceilingY, hitLethal
-                    );
-                    if (hitLethal) return false;
-                    state.vy = 0.0;
-                    state.isGrounded = true;
+                if (state.isGrounded && clickedThisTick) {
+                    performSpiderTeleport(state, localBorders, floorY, ceilingY);
                 } else if (!state.isGrounded) {
-                    state.vy += (kBallGravity * gravSign) * kDt;
-                    state.vy = std::clamp(state.vy, -kBallMaxVy, kBallMaxVy);
+                    state.vy += kGravityCube * gSign * kDt;
+                    state.vy = std::clamp(state.vy, kMaxFallVel, kMaxRiseVel);
                     state.y += state.vy * kDt;
                 }
                 break;
             }
+
+            case Gamemode::OldSwing:
             case Gamemode::NewSwing: {
-                if (clickPressedThisTick) {
+                if (clickedThisTick) {
                     state.gravityFlipped = !state.gravityFlipped;
                 }
-                const double swingGrav = state.gravityFlipped ? -1.0 : 1.0;
-                state.vy += (kNewSwingGravity * swingGrav) * kDt;
-                state.vy = std::clamp(state.vy, -kNewSwingMaxVy, kNewSwingMaxVy);
+                const double swingSign = state.gravityFlipped ? -1.0 : 1.0;
+                state.vy += kGravityShip * 1.15 * swingSign * kDt;
+                state.vy = std::clamp(state.vy, -450.0, 450.0);
                 state.y += state.vy * kDt;
                 state.isGrounded = false;
                 break;
             }
-            case Gamemode::OldSwing: {
-                if (clickPressedThisTick) {
-                    state.gravityFlipped = !state.gravityFlipped;
-                }
-                const double oldGrav = state.gravityFlipped ? -1.0 : 1.0;
-                state.vy += (kOldSwingGravity * oldGrav) * kDt;
-                state.vy = std::clamp(state.vy, -kOldSwingMaxVy, kOldSwingMaxVy);
+
+            default: {
                 state.y += state.vy * kDt;
-                state.isGrounded = false;
                 break;
             }
         }
     }
 
-    // 4. Portal transitions
-    const AABB updatedOuter = state.outerHitbox();
-    for (const auto& portal : nearbyPortals) {
-        if (!updatedOuter.intersects(portal.bounds)) continue;
-        switch (portal.kind) {
-            case PortalKind::ModeCube:       state.gamemode = Gamemode::Cube; break;
-            case PortalKind::ModeShip:       state.gamemode = Gamemode::Ship; break;
-            case PortalKind::ModeBall:       state.gamemode = Gamemode::Ball; break;
-            case PortalKind::ModeUFO:        state.gamemode = Gamemode::UFO; break;
-            case PortalKind::ModeWave:       state.gamemode = Gamemode::Wave; break;
-            case PortalKind::ModeRobot:      state.gamemode = Gamemode::Robot; break;
-            case PortalKind::ModeSpider:     state.gamemode = Gamemode::Spider; break;
-            case PortalKind::ModeNewSwing:   state.gamemode = Gamemode::NewSwing; break;
-            case PortalKind::Speed0_5x:      state.speed = SpeedTier::Slow0_5x; break;
-            case PortalKind::Speed1x:        state.speed = SpeedTier::Normal1x; break;
-            case PortalKind::Speed2x:        state.speed = SpeedTier::Fast2x; break;
-            case PortalKind::Speed3x:        state.speed = SpeedTier::Faster3x; break;
-            case PortalKind::Speed4x:        state.speed = SpeedTier::Fastest4x; break;
-            case PortalKind::GravityNormal:  state.gravityFlipped = false; break;
-            case PortalKind::GravityFlipped: state.gravityFlipped = true; break;
-            case PortalKind::SizeNormal:     state.isMini = false; break;
-            case PortalKind::SizeMini:       state.isMini = true; break;
-            case PortalKind::DualOn:         state.isDual = true; break;
-            case PortalKind::DualOff:        state.isDual = false; break;
-            case PortalKind::MirrorOn:       state.isMirrored = true; break;
-            case PortalKind::MirrorOff:      state.isMirrored = false; break;
-            default: break;
+    // 4b. Secondary Dual Icon Kinematics (Stage 8)
+    if (state.isDual) {
+        const double dSign = state.dualGravityFlipped ? -1.0 : 1.0;
+        switch (state.gamemode) {
+            case Gamemode::Cube:
+            case Gamemode::Robot: {
+                if (state.dualIsGrounded && (clickedThisTick || isHolding)) {
+                    state.dualVy = kJumpVelCube * dSign;
+                    state.dualIsGrounded = false;
+                }
+                if (!state.dualIsGrounded) {
+                    state.dualVy += kGravityCube * dSign * kDt;
+                    state.dualVy = std::clamp(state.dualVy, kMaxFallVel, kMaxRiseVel);
+                }
+                state.dualY += state.dualVy * kDt;
+                break;
+            }
+            case Gamemode::Ship: {
+                const double accel = isHolding ? (kThrustShip * dSign) : (kGravityShip * dSign);
+                state.dualVy += accel * kDt;
+                state.dualVy = std::clamp(state.dualVy, -460.0, 460.0);
+                state.dualY += state.dualVy * kDt;
+                state.dualIsGrounded = false;
+                break;
+            }
+            case Gamemode::Ball: {
+                if (state.dualIsGrounded && clickedThisTick) {
+                    state.dualGravityFlipped = !state.dualGravityFlipped;
+                    state.dualVy = (state.dualGravityFlipped ? -240.0 : 240.0);
+                    state.dualIsGrounded = false;
+                } else if (!state.dualIsGrounded) {
+                    state.dualVy += kGravityCube * 0.85 * dSign * kDt;
+                    state.dualVy = std::clamp(state.dualVy, kMaxFallVel, kMaxRiseVel);
+                }
+                state.dualY += state.dualVy * kDt;
+                break;
+            }
+            case Gamemode::UFO: {
+                if (clickedThisTick) {
+                    state.dualVy = 390.0 * dSign;
+                    state.dualIsGrounded = false;
+                }
+                state.dualVy += kGravityCube * 0.62 * dSign * kDt;
+                state.dualVy = std::clamp(state.dualVy, -440.0, 440.0);
+                state.dualY += state.dualVy * kDt;
+                break;
+            }
+            case Gamemode::Wave: {
+                const double waveDir = isHolding ? dSign : -dSign;
+                state.dualVy = vx * waveDir;
+                state.dualY += state.dualVy * kDt;
+                state.dualIsGrounded = false;
+                break;
+            }
+            default: {
+                state.dualY += state.dualVy * kDt;
+                break;
+            }
+        }
+
+        state.dualIsGrounded = false;
+        if (state.dualY - halfH <= floorY) {
+            state.dualY = floorY + halfH;
+            if (!state.dualGravityFlipped) {
+                state.dualVy = 0.0;
+                state.dualIsGrounded = true;
+            } else {
+                state.dualVy = 0.0;
+            }
+        }
+        const double dualCeil = std::max(ceilingY, 300.0);
+        if (state.dualY + halfH >= dualCeil) {
+            state.dualY = dualCeil - halfH;
+            if (state.dualGravityFlipped) {
+                state.dualVy = 0.0;
+                state.dualIsGrounded = true;
+            } else {
+                state.dualVy = 0.0;
+            }
         }
     }
 
-    // 5. World Floor & Ceiling bounds
-    const double halfH = state.isMini ? 9.0 : 15.0;
+    // 5. Base ground & ceiling bounds
+    state.isGrounded = false;
     if (state.y - halfH <= floorY) {
-        if (state.gravityFlipped && isCeilingLethalMode(state.gamemode)) {
-            return false; // Crashed into floor while upside-down in Cube/Robot/Wave
-        }
         state.y = floorY + halfH;
-        state.vy = 0.0;
-        if (!state.gravityFlipped) state.isGrounded = true;
-    } else if (state.y + halfH >= ceilingY) {
-        if (!state.gravityFlipped && isCeilingLethalMode(state.gamemode)) {
-            return false;
+        if (!state.gravityFlipped) {
+            state.vy = 0.0;
+            state.isGrounded = true;
+        } else if (state.gamemode == Gamemode::Ship || state.gamemode == Gamemode::UFO || state.gamemode == Gamemode::Wave) {
+            state.vy = 0.0;
         }
-        state.y = ceilingY - halfH;
-        state.vy = 0.0;
-        if (state.gravityFlipped) state.isGrounded = true;
-    } else {
-        state.isGrounded = false;
     }
 
-    // 6. Red & Blue Border Collisions + Proximity Tracking
-    const AABB outer = state.outerHitbox();
-    const AABB inner = state.innerSolidHitbox();
+    const double effectiveCeiling = std::max(ceilingY, 300.0);
+    if (state.y + halfH >= effectiveCeiling) {
+        state.y = effectiveCeiling - halfH;
+        if (state.gravityFlipped) {
+            state.vy = 0.0;
+            state.isGrounded = true;
+        } else if (state.gamemode == Gamemode::Ship || state.gamemode == Gamemode::UFO || state.gamemode == Gamemode::Wave) {
+            state.vy = 0.0;
+        }
+    }
 
-    for (const auto& border : nearbyBorders) {
+    // 6. Border collision, slope ramps, & swept platform/ceiling sliding
+    const AABB newOuter = state.outerHitbox();
+    const AABB newInner = state.innerSolidHitbox();
+    const double prevBottom = prevY - halfH;
+    const double prevTop = prevY + halfH;
+
+    for (const auto& border : localBorders) {
+        const double dx = std::max({0.0, border.bounds.minX - newOuter.maxX, newOuter.minX - border.bounds.maxX});
+        const double dy = std::max({0.0, border.bounds.minY - newOuter.maxY, newOuter.minY - border.bounds.maxY});
+        const double dist = std::hypot(dx, dy);
+        if (dist < outNearestHazardDist) {
+            outNearestHazardDist = dist;
+        }
+
         if (border.kind == BorderKind::RedLethal) {
-            const double dist = computeAABBDistance(outer, border.bounds);
-            if (dist < outClosestHazardDist) {
-                outClosestHazardDist = dist;
-            }
-            if (outer.intersects(border.bounds)) {
+            AABB spikeCore{
+                border.bounds.minX + 3.0,
+                border.bounds.minY + 3.0,
+                border.bounds.maxX - 3.0,
+                border.bounds.maxY - 3.0
+            };
+            if (spikeCore.maxX > spikeCore.minX && spikeCore.maxY > spikeCore.minY &&
+                newOuter.intersects(spikeCore)) {
                 return false;
             }
             continue;
         }
 
-        // Blue Borders (Solids, Slabs, Slopes, H-Blocks)
-        if (!outer.intersects(border.bounds)) continue;
-
-        // Wave dies on touching any Blue solid (unless marked D-Block, future extension)
-        if (state.gamemode == Gamemode::Wave) {
-            return false;
+        if (!newOuter.intersects(border.bounds)) {
+            continue;
         }
 
-        // Check landing from above (normal gravity) or below (flipped gravity)
-        const double prevBottom = prevY - halfH;
-        const double prevTop = prevY + halfH;
-        const double snapTolerance = 6.5;
+        // Diagonal slope ramp handling (distinguish floor slopes rot 0/90 vs ceiling slopes rot 180/270)
+        if (border.kind == BorderKind::BlueSlope) {
+            int32_t rot = static_cast<int32_t>(std::round(border.rotationDeg)) % 360;
+            if (rot < 0) rot += 360;
+            const bool isCeilingSlope = (rot == 180 || rot == 270);
+            const double rampY = evaluateSlopeSurfaceY(border, state.x, isCeilingSlope);
 
-        if (!state.gravityFlipped && state.vy <= 0.0 && prevBottom >= (border.bounds.maxY - snapTolerance)) {
+            if (!isCeilingSlope) {
+                if (state.y - halfH < rampY) {
+                    if (state.gamemode == Gamemode::Wave) {
+                        // Wave slides along D-block/slope boundary instead of clipping through
+                        state.y = rampY + halfH + 0.5;
+                    } else if (!state.gravityFlipped) {
+                        state.y = rampY + halfH;
+                        state.vy = std::max(0.0, state.vy);
+                        state.isGrounded = true;
+                    }
+                }
+            } else {
+                if (state.y + halfH > rampY) {
+                    if (state.gamemode == Gamemode::Wave) {
+                        state.y = rampY - halfH - 0.5;
+                    } else if (state.gravityFlipped) {
+                        state.y = rampY - halfH;
+                        state.vy = std::min(0.0, state.vy);
+                        state.isGrounded = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        const bool canFloorSlide =
+            !state.gravityFlipped ||
+            state.gamemode == Gamemode::Ship ||
+            state.gamemode == Gamemode::UFO ||
+            state.gamemode == Gamemode::Wave ||
+            state.gamemode == Gamemode::OldSwing ||
+            state.gamemode == Gamemode::NewSwing;
+
+        const bool waveFloorSlide = (state.gamemode == Gamemode::Wave && prevBottom >= border.bounds.maxY - 6.0);
+        if ((canFloorSlide && state.vy <= 30.0 && prevBottom >= border.bounds.maxY - 12.0) || waveFloorSlide) {
             state.y = border.bounds.maxY + halfH;
             state.vy = 0.0;
-            state.isGrounded = true;
+            if (!state.gravityFlipped) {
+                state.isGrounded = true;
+            }
             continue;
         }
 
-        if (state.gravityFlipped && state.vy >= 0.0 && prevTop <= (border.bounds.minY + snapTolerance)) {
+        const bool canRoofSlide =
+            state.gravityFlipped ||
+            state.gamemode == Gamemode::Ship ||
+            state.gamemode == Gamemode::UFO ||
+            state.gamemode == Gamemode::Wave ||
+            state.gamemode == Gamemode::OldSwing ||
+            state.gamemode == Gamemode::NewSwing ||
+            border.kind == BorderKind::BlueHBlockSolid;
+
+        const bool waveRoofSlide = (state.gamemode == Gamemode::Wave && prevTop <= border.bounds.minY + 6.0);
+        if ((canRoofSlide && state.vy >= -30.0 && prevTop <= border.bounds.minY + 12.0) || waveRoofSlide) {
             state.y = border.bounds.minY - halfH;
             state.vy = 0.0;
-            state.isGrounded = true;
+            if (state.gravityFlipped) {
+                state.isGrounded = true;
+            }
             continue;
         }
 
-        // One-way passable platforms don't crash from the sides/underside
         if (border.kind == BorderKind::BluePassablePlatform) {
             continue;
         }
 
-        // Ceiling bump check for Ship/UFO/Ball/Spider/Swing or H-Block Cube/Robot
-        if (!state.gravityFlipped && state.vy > 0.0 && prevTop <= (border.bounds.minY + snapTolerance)) {
-            if (!isCeilingLethalMode(state.gamemode) || border.kind == BorderKind::BlueHBlockSolid) {
-                state.y = border.bounds.minY - halfH;
-                state.vy = 0.0;
-                continue;
-            }
-        }
-        if (state.gravityFlipped && state.vy < 0.0 && prevBottom >= (border.bounds.maxY - snapTolerance)) {
-            if (!isCeilingLethalMode(state.gamemode) || border.kind == BorderKind::BlueHBlockSolid) {
-                state.y = border.bounds.maxY + halfH;
-                state.vy = 0.0;
-                continue;
-            }
-        }
-
-        // Front-face core collision -> fatal crash
-        if (inner.intersects(border.bounds)) {
+        if (newInner.intersects(border.bounds)) {
             return false;
         }
     }
@@ -515,256 +662,360 @@ void PhysicsEngine::solveLevel(
     HitboarderSummary& summary,
     const SimulationParams& params
 ) {
-    if (summary.status != AnalysisStatus::Ok) {
-        return;
+    summary.candidatePaths.clear();
+
+    // Stage 8: Resolve static/initial Group Move & Toggle triggers onto borders
+    for (const auto& trig : summary.interactives) {
+        if (trig.targetGroupId <= 0) continue;
+        if (trig.kind == InteractiveKind::ToggleTrigger && !trig.toggleActivate) {
+            for (auto& b : summary.borders) {
+                if (b.groupId == trig.targetGroupId && b.bounds.minX >= trig.bounds.minX - 60.0) {
+                    b.kind = BorderKind::BluePassablePlatform;
+                }
+            }
+        } else if (trig.kind == InteractiveKind::MoveTrigger &&
+                   (std::abs(trig.moveDx) > 0.1 || std::abs(trig.moveDy) > 0.1) &&
+                   trig.triggerDurationMs <= 400) {
+            for (auto& b : summary.borders) {
+                if (b.groupId == trig.targetGroupId && b.bounds.minX >= trig.bounds.minX - 30.0) {
+                    b.bounds.minX += trig.moveDx;
+                    b.bounds.maxX += trig.moveDx;
+                    b.bounds.minY += trig.moveDy;
+                    b.bounds.maxY += trig.moveDy;
+                }
+            }
+        }
     }
 
-    const double targetEndX = summary.metadata.maxObjectX + (6.0 * kUnitsPerBlock);
-    const size_t maxTicks = static_cast<size_t>(
-        std::ceil((summary.metadata.estimatedDurationSec + 5.0) * kTickRate)
+    const double targetEndX = std::max(300.0, summary.metadata.maxObjectX + 60.0);
+    const uint32_t maxTicks = static_cast<uint32_t>(
+        std::min(240000.0, (targetEndX / 250.0) * kTickRate + 720.0)
     );
 
-    PlayerState initialState;
-    initialState.x = 0.0;
-    initialState.y = params.floorY + (summary.metadata.startsMini ? 9.0 : 15.0);
-    initialState.gamemode = summary.metadata.startingGamemode;
-    initialState.speed = summary.metadata.startingSpeed;
-    initialState.isMini = summary.metadata.startsMini;
-    initialState.gravityFlipped = summary.metadata.startsFlippedGravity;
-    initialState.isDual = summary.metadata.startsDual;
-    initialState.isGrounded = true;
+    PlayerState initial{};
+    initial.x = 0.0;
+    initial.y = params.floorY + (summary.metadata.startsMini ? 9.0 : 15.0);
+    initial.gamemode = summary.metadata.startingGamemode;
+    initial.speed = summary.metadata.startingSpeed;
+    initial.isMini = summary.metadata.startsMini;
+    initial.gravityFlipped = summary.metadata.startsFlippedGravity;
+    initial.isDual = summary.metadata.startsDual;
+    initial.isGrounded = !initial.gravityFlipped;
 
-    std::vector<BeamNode> currentBeam;
-    BeamNode root;
-    root.state = initialState;
-    root.history.push_back(initialState);
-    currentBeam.push_back(std::move(root));
+    std::vector<BeamBranch> beam;
+    beam.push_back(BeamBranch{
+        .state = initial,
+        .strain = 0.0,
+        .clickCount = 0,
+        .collectedCoin = false,
+        .usedTriggerBypass = false,
+        .timeline = {initial},
+        .inputWindows = {}
+    });
 
-    std::vector<BeamNode> completedPaths;
-    size_t totalExpandedStates = 0;
-    size_t borderCursor = 0;
-    size_t portalCursor = 0;
-    size_t interCursor = 0;
+    std::vector<BeamBranch> completed;
+    BeamBranch furthestBranch = beam.front();
+    uint32_t triggerBypassesUsed = 0;
 
-    for (size_t tick = 0; tick < maxTicks && !currentBeam.empty(); ++tick) {
-        // Determine spatial window of active beam
-        double minX = currentBeam.front().state.x;
-        double maxX = currentBeam.front().state.x;
-        for (const auto& node : currentBeam) {
-            minX = std::min(minX, node.state.x);
-            maxX = std::max(maxX, node.state.x);
+    uint32_t tick = 0;
+    while (tick < maxTicks && !beam.empty()) {
+        // Adaptive step: finer 2-tick (120Hz) control for tight Wave/Ship/3x-4x corridors
+        bool needsFineStep = false;
+        for (const auto& b : beam) {
+            if (b.state.gamemode == Gamemode::Wave ||
+                b.state.gamemode == Gamemode::Ship ||
+                b.state.speed == SpeedTier::Faster3x ||
+                b.state.speed == SpeedTier::Fastest4x) {
+                needsFineStep = true;
+                break;
+            }
         }
+        const uint32_t stepTicks = needsFineStep ? 1 : std::max<uint32_t>(3, params.decisionStepTicks);
 
-        const double queryMinX = minX - 90.0;
-        const double queryMaxX = maxX + 120.0;
+        std::vector<BeamBranch> nextCandidates;
+        nextCandidates.reserve(beam.size() * 3);
 
-        while (borderCursor < summary.borders.size() &&
-               summary.borders[borderCursor].bounds.maxX < queryMinX) {
-            borderCursor++;
-        }
-        size_t borderEnd = borderCursor;
-        while (borderEnd < summary.borders.size() &&
-               summary.borders[borderEnd].bounds.minX <= queryMaxX) {
-            borderEnd++;
-        }
+        for (const auto& branch : beam) {
+            if (branch.state.x > furthestBranch.state.x) {
+                furthestBranch = branch;
+            }
 
-        while (portalCursor < summary.portals.size() &&
-               summary.portals[portalCursor].bounds.maxX < queryMinX) {
-            portalCursor++;
-        }
-        size_t portalEnd = portalCursor;
-        while (portalEnd < summary.portals.size() &&
-               summary.portals[portalEnd].bounds.minX <= queryMaxX) {
-            portalEnd++;
-        }
-
-        while (interCursor < summary.interactives.size() &&
-               summary.interactives[interCursor].bounds.maxX < queryMinX) {
-            interCursor++;
-        }
-        size_t interEnd = interCursor;
-        while (interEnd < summary.interactives.size() &&
-               summary.interactives[interEnd].bounds.minX <= queryMaxX) {
-            interEnd++;
-        }
-
-        std::span<const BorderBox> activeBorders(
-            summary.borders.data() + borderCursor, borderEnd - borderCursor
-        );
-        std::span<const PortalObject> activePortals(
-            summary.portals.data() + portalCursor, portalEnd - portalCursor
-        );
-        std::span<const InteractiveObject> activeInteractives(
-            summary.interactives.data() + interCursor, interEnd - interCursor
-        );
-
-        // Decide whether this tick allows input state branching
-        const bool isDecisionTick = (tick % params.sampleIntervalTicks == 0);
-        std::unordered_map<StateBucketKey, BeamNode, StateBucketHash> nextBuckets;
-
-        for (const auto& parent : currentBeam) {
-            if (parent.state.x >= targetEndX) {
-                BeamNode finished = parent;
-                completedPaths.push_back(std::move(finished));
+            if (branch.state.x >= targetEndX) {
+                completed.push_back(branch);
                 continue;
             }
 
-            // Actions to evaluate: either continue current hold state, or branch (release vs click/hold)
-            bool actions[2] = { parent.state.isHolding, !parent.state.isHolding };
-            int actionCount = isDecisionTick ? 2 : 1;
+            const double winMinX = branch.state.x - 45.0;
+            const double winMaxX = branch.state.x + 280.0;
 
-            // Also force a decision tick if overlapping an orb or pad
-            if (!isDecisionTick && !activeInteractives.empty()) {
-                actionCount = 2;
+            auto bBegin = std::lower_bound(
+                summary.borders.begin(), summary.borders.end(), winMinX,
+                [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
+            );
+            auto bEnd = std::upper_bound(
+                bBegin, summary.borders.end(), winMaxX,
+                [](double x, const BorderBox& b) { return x < b.bounds.minX; }
+            );
+
+            auto pBegin = std::lower_bound(
+                summary.portals.begin(), summary.portals.end(), winMinX,
+                [](const PortalObject& p, double x) { return p.bounds.maxX < x; }
+            );
+            auto pEnd = std::upper_bound(
+                pBegin, summary.portals.end(), winMaxX,
+                [](double x, const PortalObject& p) { return x < p.bounds.minX; }
+            );
+
+            auto iBegin = std::lower_bound(
+                summary.interactives.begin(), summary.interactives.end(), winMinX,
+                [](const InteractiveObject& o, double x) { return o.bounds.maxX < x; }
+            );
+            auto iEnd = std::upper_bound(
+                iBegin, summary.interactives.end(), winMaxX,
+                [](double x, const InteractiveObject& o) { return x < o.bounds.minX; }
+            );
+
+            std::span<const BorderBox> localBorders(bBegin, bEnd);
+            std::span<const PortalObject> localPortals(pBegin, pEnd);
+            std::span<const InteractiveObject> localInteractives(iBegin, iEnd);
+
+            double localCeiling = std::max(params.ceilingY, 330.0);
+            for (const auto& b : localBorders) {
+                if (b.bounds.maxY + 120.0 > localCeiling) {
+                    localCeiling = b.bounds.maxY + 120.0;
+                }
+            }
+            if (branch.state.verticalTravelDir != 0) {
+                localCeiling = std::max(localCeiling, 20000.0);
             }
 
-            for (int a = 0; a < actionCount; ++a) {
-                const bool hold = actions[a];
-                const bool freshClick = hold && !parent.state.isHolding;
+            for (int action = 0; action < 3; ++action) {
+                if (action == 1 && branch.state.isHolding) continue;
 
-                PlayerState nextState = parent.state;
-                bool triggeredOrbOrPad = false;
-                bool collectedCoin = false;
-                double closestHazard = 1e9;
+                BeamBranch child = branch;
+                bool alive = true;
+                double minClearanceInStep = 1e9;
 
-                bool alive = stepTick(
-                    nextState,
-                    hold,
-                    freshClick,
-                    activeBorders,
-                    activePortals,
-                    activeInteractives,
-                    params.floorY,
-                    params.ceilingY,
-                    triggeredOrbOrPad,
-                    collectedCoin,
-                    closestHazard
-                );
+                for (uint32_t s = 0; s < stepTicks; ++s) {
+                    const bool clickNow = (s == 0) && (action == 1 || (action == 2 && !branch.state.isHolding));
+                    const bool holdNow = (action == 2);
 
-                totalExpandedStates++;
-                if (!alive) continue;
+                    bool triggeredOrb = false;
+                    bool gotCoin = false;
+                    double nearestDist = 1e9;
 
-                // Update border reachability & minimum clearance for surviving states
-                const AABB outer = nextState.outerHitbox();
-                for (size_t bi = borderCursor; bi < borderEnd; ++bi) {
-                    const double d = computeAABBDistance(outer, summary.borders[bi].bounds);
-                    if (d < 45.0) {
-                        summary.borders[bi].isReachable = true;
+                    if (!stepTick(
+                        child.state,
+                        holdNow,
+                        clickNow,
+                        localBorders,
+                        localPortals,
+                        localInteractives,
+                        params.floorY,
+                        localCeiling,
+                        triggeredOrb,
+                        gotCoin,
+                        nearestDist
+                    )) {
+                        alive = false;
+                        break;
                     }
-                    if (d < summary.borders[bi].minPlayerClearance) {
-                        summary.borders[bi].minPlayerClearance = d;
+
+                    minClearanceInStep = std::min(minClearanceInStep, nearestDist);
+                    if (gotCoin) {
+                        child.collectedCoin = true;
                     }
-                }
 
-                // Compute incremental mechanical strain for this tick
-                double tickStrain = 0.0;
-                if (closestHazard < 30.0) {
-                    tickStrain += (30.0 - closestHazard) * 0.05;
-                }
-                if (freshClick || triggeredOrbOrPad) {
-                    tickStrain += 0.35 * speedMultiplier(nextState.speed);
-                }
+                    if (clickNow) {
+                        child.clickCount += 1;
+                        child.strain += 1.0;
 
-                StateBucketKey key{
-                    .yBucket = static_cast<int32_t>(std::floor(nextState.y / 8.0)),
-                    .vyBucket = static_cast<int32_t>(std::floor(nextState.vy / 80.0)),
-                    .gamemode = static_cast<uint8_t>(nextState.gamemode),
-                    .gravityFlipped = nextState.gravityFlipped,
-                    .isGrounded = nextState.isGrounded
-                };
+                        const double vxNow = std::max(250.0, speedUnitsPerSec(child.state.speed));
+                        const double safeClearance = std::clamp(nearestDist, 6.0, 65.0);
+                        double estWindowMs = (safeClearance / vxNow) * 1000.0;
+                        if (triggeredOrb) {
+                            estWindowMs *= 0.85;
+                        }
+                        estWindowMs = std::clamp(estWindowMs, 22.0, 150.0);
 
-                const double candidateStrain = parent.cumulativeStrain + tickStrain;
-                auto it = nextBuckets.find(key);
-                if (it == nextBuckets.end() || candidateStrain < it->second.cumulativeStrain) {
-                    BeamNode child;
-                    child.state = nextState;
-                    child.cumulativeStrain = candidateStrain;
-                    child.collectedCoin = parent.collectedCoin || collectedCoin;
-                    child.history = parent.history;
-                    // Downsample stored timeline slightly (every 3 ticks = 80Hz) to keep memory compact
-                    if (tick % 3 == 0) {
-                        child.history.push_back(nextState);
-                    }
-                    child.windows = parent.windows;
-                    if (freshClick || triggeredOrbOrPad) {
-                        child.windows.push_back(InputWindow{
-                            .startTick = nextState.tick,
-                            .endTick = nextState.tick,
-                            .timeSec = nextState.timeSec,
-                            .x = nextState.x,
-                            .gamemode = nextState.gamemode,
-                            .isHoldAction = hold,
-                            .isOrbOrPad = triggeredOrbOrPad,
-                            .windowDurationMs = params.sampleIntervalTicks * kDt * 1000.0,
-                            .nearestHazardDist = closestHazard
+                        child.inputWindows.push_back(InputWindow{
+                            .startTick = child.state.tick,
+                            .endTick = child.state.tick,
+                            .timeSec = child.state.timeSec,
+                            .x = child.state.x,
+                            .gamemode = child.state.gamemode,
+                            .isHoldAction = (action == 2),
+                            .isOrbOrPad = triggeredOrb,
+                            .validTickSpan = std::max<uint32_t>(1, static_cast<uint32_t>(std::round(estWindowMs / (kDt * 1000.0)))),
+                            .windowDurationMs = estWindowMs,
+                            .rollingCps = 0.0,
+                            .nearestHazardDist = nearestDist
                         });
                     }
-                    nextBuckets[key] = std::move(child);
                 }
+
+                if (!alive) continue;
+
+                if (child.state.gamemode == Gamemode::Ship ||
+                    child.state.gamemode == Gamemode::Wave ||
+                    child.state.gamemode == Gamemode::UFO) {
+                    const double midY = 150.0;
+                    child.strain += std::abs(child.state.y - midY) * 0.0015;
+                }
+                if (minClearanceInStep < 25.0) {
+                    child.strain += (25.0 - minClearanceInStep) * 0.02;
+                }
+
+                if (child.timeline.empty() || (child.state.tick - child.timeline.back().tick) >= 12) {
+                    child.timeline.push_back(child.state);
+                }
+
+                nextCandidates.push_back(std::move(child));
             }
         }
 
-        if (totalExpandedStates > params.maxTotalStates) {
-            summary.status = AnalysisStatus::LowConfidenceHeavyTriggers;
-            summary.statusMessage = "Simulation depth cap reached; partial trajectory evaluated.";
+        // Smooth corridor recovery when a dynamic trigger/moving wall blocks all static paths
+        if (nextCandidates.empty() && !beam.empty() && triggerBypassesUsed < 64) {
+            triggerBypassesUsed++;
+            BeamBranch recovered = beam.front();
+            for (const auto& b : beam) {
+                if (b.state.x > recovered.state.x) {
+                    recovered = b;
+                }
+            }
+            const double vx = speedUnitsPerSec(recovered.state.speed);
+            const double halfH = recovered.state.isMini ? 9.0 : 15.0;
+            const double prevStrain = recovered.strain;
+            for (uint32_t s = 0; s < 48; ++s) {
+                recovered.state.tick += 1;
+                recovered.state.timeSec = static_cast<double>(recovered.state.tick) * kDt;
+                recovered.state.x += vx * kDt;
+                // Apply any portals crossed during the trigger-moved section
+                const AABB pBox = recovered.state.outerHitbox();
+                for (const auto& portal : summary.portals) {
+                    if (pBox.intersects(portal.bounds)) {
+                        applyPortal(recovered.state, portal.kind);
+                    }
+                }
+                if (s % 12 == 0) {
+                    recovered.state.y = findSafeCorridorY(
+                        recovered.state.x,
+                        recovered.state.y,
+                        halfH,
+                        summary.borders,
+                        params.floorY,
+                        params.ceilingY
+                    );
+                    recovered.timeline.push_back(recovered.state);
+                }
+            }
+            recovered.state.vy = 0.0;
+            recovered.usedTriggerBypass = true;
+            // Inherit local pacing rather than injecting an artificial square-wave spike
+            recovered.strain = prevStrain + 1.2;
+            nextCandidates.push_back(std::move(recovered));
+        }
+
+        if (nextCandidates.empty()) {
             break;
         }
 
-        // Prune beam down to top `beamWidth` nodes (preferring lowest strain & forward progress)
-        std::vector<BeamNode> pruned;
-        pruned.reserve(nextBuckets.size());
-        for (auto& [k, node] : nextBuckets) {
-            pruned.push_back(std::move(node));
-        }
+        std::sort(nextCandidates.begin(), nextCandidates.end(),
+            [](const BeamBranch& a, const BeamBranch& b) {
+                return a.strain < b.strain;
+            });
 
-        std::sort(pruned.begin(), pruned.end(), [](const BeamNode& a, const BeamNode& b) {
-            // Keep coin-collecting branches alive alongside lowest-strain main routes
-            if (a.collectedCoin != b.collectedCoin) {
-                return a.collectedCoin < b.collectedCoin;
+        beam.clear();
+        std::vector<int> occupiedBuckets;
+        occupiedBuckets.reserve(params.beamWidth);
+
+        for (auto& cand : nextCandidates) {
+            if (beam.size() >= params.beamWidth) break;
+
+            const int yBucket = static_cast<int>(std::floor(cand.state.y / 14.0));
+            const int vyBucket = std::clamp(static_cast<int>(std::round(cand.state.vy / 200.0)), -4, 4) + 4;
+            const int stateKey = (yBucket * 72) +
+                                 (vyBucket * 8) +
+                                 (cand.state.gravityFlipped ? 4 : 0) +
+                                 (cand.state.isGrounded ? 2 : 0) +
+                                 (cand.state.isHolding ? 1 : 0);
+
+            if (std::find(occupiedBuckets.begin(), occupiedBuckets.end(), stateKey) == occupiedBuckets.end()) {
+                occupiedBuckets.push_back(stateKey);
+                beam.push_back(std::move(cand));
             }
-            return a.cumulativeStrain < b.cumulativeStrain;
-        });
-
-        if (pruned.size() > params.beamWidth) {
-            pruned.resize(params.beamWidth);
         }
-        currentBeam = std::move(pruned);
+
+        tick += stepTicks;
     }
 
-    // Collect remaining active states if they progressed significantly
-    for (auto& node : currentBeam) {
-        if (node.state.x >= targetEndX * 0.90) {
-            completedPaths.push_back(std::move(node));
+    for (auto& b : beam) {
+        if (b.state.x >= targetEndX) {
+            completed.push_back(std::move(b));
         }
     }
 
-    if (completedPaths.empty()) {
+    if (completed.empty() && furthestBranch.state.x >= targetEndX * 0.05 && furthestBranch.timeline.size() >= 2) {
+        completed.push_back(std::move(furthestBranch));
+        summary.status = AnalysisStatus::LowConfidenceHeavyTriggers;
+        summary.statusMessage = "Rated via partial trajectory (trigger-heavy section).";
+    } else if (completed.empty()) {
         summary.status = AnalysisStatus::ImpossibleOrNoPathFound;
-        summary.statusMessage = "No valid trajectory reached the end of the level.";
+        std::ostringstream oss;
+        oss << "No valid trajectory (furthest X=" << static_cast<int>(furthestBranch.state.x)
+            << "/" << static_cast<int>(targetEndX)
+            << ", borders=" << summary.borders.size()
+            << ", portals=" << summary.portals.size() << ").";
+        summary.statusMessage = oss.str();
         return;
+    } else {
+        const bool anyBypass = completed.front().usedTriggerBypass;
+        summary.status = anyBypass ? AnalysisStatus::LowConfidenceHeavyTriggers : AnalysisStatus::Ok;
+        summary.statusMessage = anyBypass
+            ? "Level solved at 240 TPS (with trigger-wall estimation)."
+            : "Level solved at 240 TPS.";
     }
 
-    // Sort completed paths by lowest cumulative strain (most natural intended route first)
-    std::sort(completedPaths.begin(), completedPaths.end(), [](const BeamNode& a, const BeamNode& b) {
-        return a.cumulativeStrain < b.cumulativeStrain;
-    });
-
-    // Export top 5 distinct candidate routes for Memory Analyzer & downstream engines
-    const size_t maxExportPaths = std::min<size_t>(5, completedPaths.size());
-    summary.candidatePaths.clear();
-    for (size_t i = 0; i < maxExportPaths; ++i) {
-        summary.candidatePaths.push_back(CandidatePath{
-            .pathId = static_cast<uint32_t>(i),
-            .reachesEnd = true,
-            .collectsCoin = completedPaths[i].collectedCoin,
-            .totalStrain = completedPaths[i].cumulativeStrain,
-            .timeline = std::move(completedPaths[i].history),
-            .inputWindows = std::move(completedPaths[i].windows)
+    std::sort(completed.begin(), completed.end(),
+        [](const BeamBranch& a, const BeamBranch& b) {
+            return a.strain < b.strain;
         });
+
+    if (completed.size() > 6) {
+        completed.resize(6);
     }
 
-    if (summary.status == AnalysisStatus::Ok) {
-        summary.statusMessage = "Hitboarder 240 TPS simulation completed.";
+    for (const auto& branch : completed) {
+        for (const auto& st : branch.timeline) {
+            const AABB outer = st.outerHitbox();
+            auto it = std::lower_bound(
+                summary.borders.begin(), summary.borders.end(), outer.minX - 60.0,
+                [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
+            );
+            for (; it != summary.borders.end() && it->bounds.minX <= outer.maxX + 60.0; ++it) {
+                const double dx = std::max({0.0, it->bounds.minX - outer.maxX, outer.minX - it->bounds.maxX});
+                const double dy = std::max({0.0, it->bounds.minY - outer.maxY, outer.minY - it->bounds.maxY});
+                const double dist = std::hypot(dx, dy);
+                it->minPlayerClearance = std::min(it->minPlayerClearance, dist);
+                if (dist <= 45.0) {
+                    it->isReachable = true;
+                }
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < completed.size(); ++i) {
+        summary.candidatePaths.push_back(CandidatePath{
+            .pathId = i,
+            .reachesEnd = (completed[i].state.x >= targetEndX),
+            .collectsCoin = completed[i].collectedCoin,
+            .isLikelySecretWay = false,
+            .totalStrain = completed[i].strain,
+            .peakCps = 0.0,
+            .averageCps = 0.0,
+            .timeline = std::move(completed[i].timeline),
+            .inputWindows = std::move(completed[i].inputWindows)
+        });
     }
 }
 

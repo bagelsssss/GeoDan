@@ -196,6 +196,9 @@ PortalKind mapPortalId(int32_t id) noexcept {
         case 749:  return PortalKind::TeleportOut;
         case 1331: return PortalKind::ModeSpider;
         case 1933: return PortalKind::ModeNewSwing;
+        case 1917: return PortalKind::DirectionReverse;
+        case 2900:
+        case 2901: return PortalKind::DirectionUp;
         default:   return PortalKind::None;
     }
 }
@@ -224,12 +227,15 @@ InteractiveKind mapInteractiveId(int32_t id) noexcept {
         case 1859: return InteractiveKind::HBlockModifier;
         case 1813: return InteractiveKind::JBlockModifier;
         case 1755: return InteractiveKind::DBlockModifier;
+        case 1815: case 1829: return InteractiveKind::SBlockModifier;
+        case 3004: return InteractiveKind::SpiderOrb;
+        case 3005: return InteractiveKind::SpiderPad;
         // Triggers (Move, Alpha, Toggle, Spawn, Collision, Touch, Count, Item, etc.)
         case 29: case 30: case 104: case 105: case 221: case 717: case 718:
         case 743: case 744: case 899: case 900: case 901: case 915:
         case 1006: case 1007: case 1049: case 1268: case 1346: case 1347:
         case 1520: case 1585: case 1595: case 1611: case 1612: case 1613:
-        case 1616: case 1811: case 1812: case 1814: case 1815: case 1816:
+        case 1616: case 1811: case 1812: case 1814: case 1816:
         case 1817: case 1912: case 1913: case 1914: case 1916: case 1917:
         case 1931: case 1934: case 1935: case 2067: case 2068: case 2899:
         case 2900: case 2901: case 2903: case 2904: case 2905: case 2907:
@@ -377,6 +383,8 @@ void LevelParser::parseObjectTokens(
     double y = 0.0;
     double scale = 1.0;
     double rotation = 0.0;
+    bool flipX = false;
+    bool flipY = false;
     int32_t groupId = 0;
     int32_t targetGroupId = 0;
     int32_t linkId = 0;
@@ -385,6 +393,9 @@ void LevelParser::parseObjectTokens(
     bool isHighDetail = false;
     double triggerDurationSec = 0.0;
     double triggerAlpha = 1.0;
+    double moveDx = 0.0;
+    double moveDy = 0.0;
+    bool toggleActivate = true;
 
     size_t pos = 0;
     while (pos < objectSegment.size()) {
@@ -403,7 +414,17 @@ void LevelParser::parseObjectTokens(
                 case 1:   parseInt(valStr, id); break;
                 case 2:   parseDouble(valStr, x); break;
                 case 3:   parseDouble(valStr, y); break;
-                case 6:   parseDouble(valStr, rotation); break;
+                case 4: {
+                int32_t flag = 0;
+                if (parseInt(valStr, flag)) flipX = (flag == 1);
+                break;
+            }
+            case 5: {
+                int32_t flag = 0;
+                if (parseInt(valStr, flag)) flipY = (flag == 1);
+                break;
+            }
+            case 6:   parseDouble(valStr, rotation); break;
                 case 10:  parseDouble(valStr, triggerDurationSec); break;
                 case 32:  parseDouble(valStr, scale); break;
                 case 35:  parseDouble(valStr, triggerAlpha); break;
@@ -444,8 +465,29 @@ void LevelParser::parseObjectTokens(
         outSummary.metadata.maxObjectX = x;
     }
 
+    // Normalize GD flipY/flipX onto effective slope rotation so ceiling slopes always map to 180/270
+    double effectiveRotation = rotation;
+    if (isSlopeId(id)) {
+        int32_t rot = static_cast<int32_t>(std::round(rotation)) % 360;
+        if (rot < 0) rot += 360;
+        if (flipY) {
+            // Flipping vertically turns floor ramp (0 -> 270, 90 -> 180) into ceiling ramp and vice-versa
+            if (rot == 0) rot = 270;
+            else if (rot == 90) rot = 180;
+            else if (rot == 180) rot = 90;
+            else if (rot == 270) rot = 0;
+        }
+        if (flipX) {
+            if (rot == 0) rot = 90;
+            else if (rot == 90) rot = 0;
+            else if (rot == 180) rot = 270;
+            else if (rot == 270) rot = 180;
+        }
+        effectiveRotation = static_cast<double>(rot);
+    }
+
     classifyObject(
-        id, x, y, scale, rotation, groupId, targetGroupId, linkId,
+        id, x, y, scale, effectiveRotation, groupId, targetGroupId, linkId,
         isNoTouch, isPassable, isHighDetail, triggerDurationSec, triggerAlpha,
         objectIndex, outSummary
     );
@@ -470,16 +512,32 @@ void LevelParser::classifyObject(
 ) {
     const double s = (scale > 0.05) ? scale : 1.0;
 
-    // 1. Check Portals
+    // 1. Check Portals & Screen-Wide Direction Triggers
     PortalKind portalKind = mapPortalId(id);
     if (portalKind != PortalKind::None) {
-        const double halfW = 15.0 * s;
-        const double halfH = 45.0 * s;
+        AABB bounds{x - 15.0 * s, y - 45.0 * s, x + 15.0 * s, y + 45.0 * s};
+        if (id == 2900 || id == 2901) {
+            int32_t rot = static_cast<int32_t>(std::round(rotationDeg)) % 360;
+            if (rot < 0) rot += 360;
+            if (rot >= 45 && rot < 135) {
+                portalKind = PortalKind::DirectionDown;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else if (rot >= 225 && rot < 315) {
+                portalKind = PortalKind::DirectionUp;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else if (rot >= 135 && rot < 225) {
+                portalKind = PortalKind::DirectionReverse;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else {
+                portalKind = PortalKind::DirectionRight;
+                bounds = AABB{x - 450.0, y - 24.0, x + 450.0, y + 24.0};
+            }
+        }
         outSummary.portals.push_back(PortalObject{
             .objectIndex = objectIndex,
             .objectId = id,
             .kind = portalKind,
-            .bounds = AABB{x - halfW, y - halfH, x + halfW, y + halfH},
+            .bounds = bounds,
             .linkId = linkId
         });
         return;

@@ -10,7 +10,7 @@
 	"name": "GeoDan",
 	"version": "v0.0.1-alpha.1",
 	"developer": "bagelsssss",
-	"description": "Measure Geometry Dash Levels as osu!mania Dans. Featuring GDodc'd! which is a verison of MinaCalc for Geometry Dash",
+	"description": "Measure Geometry Dash Levels as osu!mania Dans. Featuring GDodc'd! which is a version of MinaCalc for Geometry Dash",
 	"dependencies": {
 		"geode.node-ids": ">=v1.23.3"
 	},
@@ -118,5 +118,33 @@
 			"resources/badges/20_kappa_pp.png",
 			"resources/ui/dan_icon.png"
 		]
+	},
+	"settings": {
+		"auto-analyze": {
+			"type": "bool",
+			"name": "Auto-Analyze on Level Open",
+			"description": "Automatically analyze levels in the background when viewing their info page.",
+			"default": true
+		},
+		"show-inline-badge": {
+			"type": "bool",
+			"name": "Show Inline Dan & OD Badge",
+			"description": "Display the Dan icon and Overall Difficulty directly on the level info page.",
+			"default": true
+		},
+		"beam-width": {
+			"type": "int",
+			"name": "Simulation Beam Width",
+			"description": "240 TPS pathfinder beam width (higher = more thorough, lower = faster).",
+			"default": 96,
+			"min": 32,
+			"max": 256
+		},
+		"show-graph-grid": {
+			"type": "bool",
+			"name": "Diff Graph Percentage Grid",
+			"description": "Display vertical percentage grid lines across the Diff Graph.",
+			"default": true
+		}
 	}
 }

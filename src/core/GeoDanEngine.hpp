@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/AudioAnalyzer.hpp"
 #include "hitboarder/HitboarderAnalyzer.hpp"
 #include "memory/MemoryAnalyzer.hpp"
 #include "gdodcd/GDodcdAnalyzer.hpp"
@@ -15,7 +16,13 @@
 
 namespace geodan {
 
-inline constexpr uint32_t kAlgorithmVersion = 1;
+inline constexpr uint32_t kAlgorithmVersion = 5;
+
+struct AnalysisRequestOptions {
+    std::string audioFilePath;
+    uint32_t beamWidth = 96;
+    bool forceRecompute = false;
+};
 
 struct LevelAnalysisResult {
     int64_t levelId = 0;
@@ -53,14 +60,13 @@ class GeoDanEngine {
 public:
     static GeoDanEngine& get();
 
-    // Configure optional persistent cache file path (e.g., Mod::get()->getSaveDir() / "geodan_cache.tsv")
     void setPersistencePath(const std::filesystem::path& filePath);
 
     [[nodiscard]] LevelAnalysisResult evaluateSync(
         std::string_view rawLevelString,
         int64_t levelId,
         std::string_view levelName,
-        bool forceRecompute = false
+        const AnalysisRequestOptions& reqOptions = {}
     );
 
     void analyzeAsync(
@@ -68,7 +74,7 @@ public:
         int64_t levelId,
         std::string levelName,
         std::function<void(LevelAnalysisResult)> onComplete,
-        bool forceRecompute = false
+        AnalysisRequestOptions reqOptions = {}
     );
 
     [[nodiscard]] std::optional<LevelAnalysisResult> getCached(

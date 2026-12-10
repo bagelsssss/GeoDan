@@ -421,7 +421,7 @@ void GeoDanPopup::onAnalyzeClicked(CCObject*) {
                 }
             });
         },
-        true
+        AnalysisRequestOptions{.forceRecompute = true}
     );
 }
 

@@ -4,6 +4,7 @@
 using namespace geode::prelude;
 
 $on_mod(Loaded) {
-    auto cachePath = Mod::get()->getSaveDir() / "geodan_cache.tsv";
-    geodan::GeoDanEngine::get().setPersistencePath(cachePath);
+    geodan::GeoDanEngine::get().setPersistencePath(
+        Mod::get()->getSaveDir() / "geodan_cache.tsv"
+    );
 }
