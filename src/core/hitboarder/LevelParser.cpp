@@ -75,29 +75,24 @@ bool isStandardSolidBlockId(int32_t id) noexcept {
         case 75: case 76: case 77: case 78: case 79: case 80: case 81:
         case 82: case 83: case 90: case 91: case 92: case 93: case 94:
         case 95: case 96: case 97: case 99: case 100: case 101: case 102:
-        case 106: case 107: case 108: case 109: case 110: case 111:
-        case 112: case 113: case 114: case 115: case 116: case 117:
-        case 118: case 119: case 120: case 121: case 122: case 123:
-        case 124: case 125: case 126: case 127: case 128: case 129:
-        case 130: case 131: case 137: case 138: case 139: case 142:
-        case 143: case 146: case 147: case 148: case 149: case 150:
-        case 151: case 152: case 153: case 154: case 155: case 156:
-        case 157: case 158: case 159: case 160: case 161: case 162:
+        case 108: case 109: case 111:
+        case 112: case 116: case 117:
+        case 118: case 119: case 120: case 121: case 122: case 142:
+        case 143: case 146: case 147: case 151: case 152: case 153: case 154: case 155: case 156:
+        case 160: case 161: case 162:
         case 163: case 164: case 165: case 166: case 167: case 168:
         case 169: case 170: case 171: case 172: case 173: case 174:
-        case 175: case 176: case 180: case 181: case 182: case 189:
-        case 190: case 191: case 192: case 193: case 194: case 195:
-        case 196: case 197: case 198: case 199: case 207: case 208:
+        case 175: case 176: case 189:
+        case 190: case 192: case 193: case 194: case 195:
+        case 196: case 197: case 207: case 208:
         case 209: case 210: case 211: case 212: case 213: case 215:
         case 219: case 220: case 243: case 244: case 247: case 248:
         case 249: case 250: case 251: case 252: case 253: case 254:
         case 259: case 260: case 261: case 262: case 266: case 267:
-        case 268: case 269: case 270: case 271: case 272: case 273:
-        case 274: case 275: case 276: case 277: case 278: case 279:
+        case 268: case 269: case 270: case 271: case 272: case 274: case 275: case 276: case 277: case 278: case 279:
         case 280: case 281: case 282: case 283: case 284: case 285:
         case 286: case 287: case 288: case 467: case 468: case 469:
-        case 470: case 471: case 472: case 503: case 504: case 505:
-        case 578: case 579: case 580: case 581: case 653: case 654:
+        case 470: case 471: case 472: case 578: case 579: case 580: case 581: case 653: case 654:
         case 655: case 656: case 657: case 658: case 659: case 660:
         case 661: case 662: case 663: case 664: case 709: case 710:
         case 711: case 712: case 713: case 714: case 715: case 716:
