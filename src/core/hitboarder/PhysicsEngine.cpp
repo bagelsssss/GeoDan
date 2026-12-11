@@ -20,14 +20,23 @@ struct BeamBranch {
     std::vector<InputWindow> inputWindows;
 };
 
-constexpr double kGravityCube = -2793.0;
-constexpr double kJumpVelCube = 573.0;
-constexpr double kGravityShip = -980.0;
-constexpr double kThrustShip  = 1120.0;
-constexpr double kMaxFallVel  = -810.0;
-constexpr double kMaxRiseVel  = 810.0;
+constexpr double kGravityCube       = -2793.0;
+constexpr double kJumpVelCube       = 608.0;   // ~66.15u apex (clears 2-block 60u walls cleanly)
+constexpr double kRobotBaseImpulse  = 435.0;
+constexpr double kRobotHoldBoost    = 1980.0;
+constexpr double kGravityShip       = -980.0;
+constexpr double kThrustShip        = 1120.0;
+constexpr double kMaxFallVel        = -810.0;
+constexpr double kMaxRiseVel        = 810.0;
 
-void applyPortal(PlayerState& state, PortalKind kind) noexcept {
+constexpr double playerHalfHeight(const PlayerState& state) noexcept {
+    if (state.gamemode == Gamemode::Wave) {
+        return state.isMini ? 3.0 : 5.0;
+    }
+    return state.isMini ? 9.0 : 15.0;
+}
+
+void applyPortalToIcon(PlayerState& state, PortalKind kind, bool isSecondaryDualIcon) noexcept {
     switch (kind) {
         case PortalKind::ModeCube:     state.gamemode = Gamemode::Cube; break;
         case PortalKind::ModeShip:     state.gamemode = Gamemode::Ship; break;
@@ -44,8 +53,14 @@ void applyPortal(PlayerState& state, PortalKind kind) noexcept {
         case PortalKind::Speed3x:   state.speed = SpeedTier::Faster3x; break;
         case PortalKind::Speed4x:   state.speed = SpeedTier::Fastest4x; break;
 
-        case PortalKind::GravityNormal:  state.gravityFlipped = false; break;
-        case PortalKind::GravityFlipped: state.gravityFlipped = true; break;
+        case PortalKind::GravityNormal:
+            if (isSecondaryDualIcon) state.dualGravityFlipped = false;
+            else state.gravityFlipped = false;
+            break;
+        case PortalKind::GravityFlipped:
+            if (isSecondaryDualIcon) state.dualGravityFlipped = true;
+            else state.gravityFlipped = true;
+            break;
 
         case PortalKind::SizeNormal: state.isMini = false; break;
         case PortalKind::SizeMini:   state.isMini = true; break;
@@ -53,7 +68,8 @@ void applyPortal(PlayerState& state, PortalKind kind) noexcept {
         case PortalKind::DualOn:
             if (!state.isDual) {
                 state.isDual = true;
-                state.dualY = std::clamp(state.y + (state.gravityFlipped ? -60.0 : 60.0), 15.0, 285.0);
+                const double halfH = playerHalfHeight(state);
+                state.dualY = std::max(halfH, state.y);
                 state.dualVy = 0.0;
                 state.dualGravityFlipped = !state.gravityFlipped;
                 state.dualIsGrounded = false;
@@ -75,119 +91,134 @@ void applyPortal(PlayerState& state, PortalKind kind) noexcept {
     }
 }
 
-void performSpiderTeleport(
-    PlayerState& state,
+void performSpiderTeleportFor(
+    double x,
+    double& y,
+    double& vy,
+    bool& gravityFlipped,
+    bool& isGrounded,
+    double halfH,
+    bool isMini,
     std::span<const BorderBox> localBorders,
     double floorY,
     double ceilingY
 ) noexcept {
-    const double halfH = (state.gamemode == Gamemode::Wave)
-        ? (state.isMini ? 3.0 : 5.0)
-        : (state.isMini ? 9.0 : 15.0);
-    const double halfW = state.isMini ? 6.0 : 10.0;
-    state.gravityFlipped = !state.gravityFlipped;
-    state.vy = 0.0;
+    const double halfW = isMini ? 6.0 : 10.0;
+    gravityFlipped = !gravityFlipped;
+    vy = 0.0;
 
-    if (state.gravityFlipped) {
+    if (gravityFlipped) {
         double targetBottom = std::max(ceilingY, 300.0);
         for (const auto& b : localBorders) {
             if (b.kind == BorderKind::RedLethal || b.kind == BorderKind::BluePassablePlatform) continue;
-            if (b.bounds.maxX < state.x - halfW || b.bounds.minX > state.x + halfW) continue;
-            if (b.bounds.minY >= state.y && b.bounds.minY < targetBottom) {
+            if (b.bounds.maxX < x - halfW || b.bounds.minX > x + halfW) continue;
+            if (b.bounds.minY >= y && b.bounds.minY < targetBottom) {
                 targetBottom = b.bounds.minY;
             }
         }
-        state.y = targetBottom - halfH;
+        y = targetBottom - halfH;
     } else {
         double targetTop = floorY;
         for (const auto& b : localBorders) {
             if (b.kind == BorderKind::RedLethal) continue;
-            if (b.bounds.maxX < state.x - halfW || b.bounds.minX > state.x + halfW) continue;
-            if (b.bounds.maxY <= state.y && b.bounds.maxY > targetTop) {
+            if (b.bounds.maxX < x - halfW || b.bounds.minX > x + halfW) continue;
+            if (b.bounds.maxY <= y && b.bounds.maxY > targetTop) {
                 targetTop = b.bounds.maxY;
             }
         }
-        state.y = targetTop + halfH;
+        y = targetTop + halfH;
     }
-    state.isGrounded = true;
+    isGrounded = true;
 }
 
-void applyPadImpulse(
-    PlayerState& state,
+void applyPadImpulseFor(
+    double x,
+    double& y,
+    double& vy,
+    bool& gravityFlipped,
+    bool& isGrounded,
+    double halfH,
+    bool isMini,
     InteractiveKind kind,
     std::span<const BorderBox> localBorders,
     double floorY,
     double ceilingY
 ) noexcept {
-    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
+    const double gSign = gravityFlipped ? -1.0 : 1.0;
     switch (kind) {
         case InteractiveKind::YellowPad:
-            state.vy = 860.0 * gSign;
-            state.isGrounded = false;
+            vy = 860.0 * gSign;
+            isGrounded = false;
             break;
         case InteractiveKind::PinkPad:
-            state.vy = 560.0 * gSign;
-            state.isGrounded = false;
+            vy = 560.0 * gSign;
+            isGrounded = false;
             break;
         case InteractiveKind::RedPad:
-            state.vy = 1120.0 * gSign;
-            state.isGrounded = false;
+            vy = 1120.0 * gSign;
+            isGrounded = false;
             break;
         case InteractiveKind::BluePad:
-            state.gravityFlipped = !state.gravityFlipped;
-            state.vy = (state.gravityFlipped ? -420.0 : 420.0);
-            state.isGrounded = false;
+            gravityFlipped = !gravityFlipped;
+            vy = (gravityFlipped ? -420.0 : 420.0);
+            isGrounded = false;
             break;
         case InteractiveKind::SpiderPad:
-            performSpiderTeleport(state, localBorders, floorY, ceilingY);
+            performSpiderTeleportFor(x, y, vy, gravityFlipped, isGrounded, halfH, isMini, localBorders, floorY, ceilingY);
             break;
         default:
             break;
     }
 }
 
-bool applyOrbImpulse(
-    PlayerState& state,
+bool applyOrbImpulseFor(
+    double x,
+    double& y,
+    double& vy,
+    bool& gravityFlipped,
+    bool& isGrounded,
+    double halfH,
+    bool isMini,
     InteractiveKind kind,
     std::span<const BorderBox> localBorders,
     double floorY,
     double ceilingY,
     bool& outDashActivated
 ) noexcept {
-    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
+    const double gSign = gravityFlipped ? -1.0 : 1.0;
     switch (kind) {
         case InteractiveKind::YellowOrb:
-            state.vy = 585.0 * gSign;
-            state.isGrounded = false;
+            vy = 605.0 * gSign;
+            isGrounded = false;
             return true;
         case InteractiveKind::PinkOrb:
-            state.vy = 415.0 * gSign;
-            state.isGrounded = false;
+            vy = 435.0 * gSign;
+            isGrounded = false;
             return true;
         case InteractiveKind::RedOrb:
-            state.vy = 820.0 * gSign;
-            state.isGrounded = false;
+            vy = 840.0 * gSign;
+            isGrounded = false;
             return true;
         case InteractiveKind::BlueOrb:
-            state.gravityFlipped = !state.gravityFlipped;
-            state.vy = (state.gravityFlipped ? -360.0 : 360.0);
-            state.isGrounded = false;
+            gravityFlipped = !gravityFlipped;
+            vy = (gravityFlipped ? -360.0 : 360.0);
+            isGrounded = false;
             return true;
         case InteractiveKind::GreenOrb:
-            state.gravityFlipped = !state.gravityFlipped;
-            state.vy = 585.0 * (state.gravityFlipped ? -1.0 : 1.0);
-            state.isGrounded = false;
+            gravityFlipped = !gravityFlipped;
+            vy = 605.0 * (gravityFlipped ? -1.0 : 1.0);
+            isGrounded = false;
             return true;
         case InteractiveKind::BlackOrb:
-            state.vy = -780.0 * gSign;
-            state.isGrounded = false;
+            vy = -780.0 * gSign;
+            isGrounded = false;
             return true;
         case InteractiveKind::SpiderOrb:
-            performSpiderTeleport(state, localBorders, floorY, ceilingY);
+            performSpiderTeleportFor(x, y, vy, gravityFlipped, isGrounded, halfH, isMini, localBorders, floorY, ceilingY);
             return true;
         case InteractiveKind::DashOrb:
-            state.vy = 0.0;
-            state.isGrounded = false;
+            vy = 0.0;
+            isGrounded = false;
             outDashActivated = true;
             return true;
         default:
@@ -195,20 +226,172 @@ bool applyOrbImpulse(
     }
 }
 
-double evaluateSlopeSurfaceY(const BorderBox& slope, double playerX, bool flippedGravity) noexcept {
+double evaluateSlopeSurfaceY(const BorderBox& slope, double playerX, bool isCeilingSlope) noexcept {
     const double w = std::max(1.0, slope.bounds.maxX - slope.bounds.minX);
     const double t = std::clamp((playerX - slope.bounds.minX) / w, 0.0, 1.0);
 
     int32_t rot = static_cast<int32_t>(std::round(slope.rotationDeg)) % 360;
     if (rot < 0) rot += 360;
 
-    if (!flippedGravity) {
+    if (!isCeilingSlope) {
         const double frac = (rot == 90 || rot == 180) ? (1.0 - t) : t;
         return slope.bounds.minY + frac * (slope.bounds.maxY - slope.bounds.minY);
     } else {
         const double frac = (rot == 270 || rot == 0) ? (1.0 - t) : t;
         return slope.bounds.minY + frac * (slope.bounds.maxY - slope.bounds.minY);
     }
+}
+
+bool resolveIconBorders(
+    double x,
+    double& y,
+    double& vy,
+    bool gravityFlipped,
+    bool& isGrounded,
+    Gamemode gamemode,
+    double halfH,
+    double prevHalfH,
+    double prevY,
+    const AABB& newOuter,
+    const AABB& newInner,
+    bool hasActiveDBlock,
+    std::span<const BorderBox> localBorders,
+    double& outNearestHazardDist
+) noexcept {
+    const double prevBottom = prevY - prevHalfH;
+    const double prevTop = prevY + prevHalfH;
+
+    for (const auto& border : localBorders) {
+        const double dx = std::max({0.0, border.bounds.minX - newOuter.maxX, newOuter.minX - border.bounds.maxX});
+        const double dy = std::max({0.0, border.bounds.minY - newOuter.maxY, newOuter.minY - border.bounds.maxY});
+        const double dist = std::hypot(dx, dy);
+        if (dist < outNearestHazardDist) {
+            outNearestHazardDist = dist;
+        }
+
+        if (border.kind == BorderKind::RedLethal) {
+            AABB spikeCore{
+                border.bounds.minX + 3.0,
+                border.bounds.minY + 3.0,
+                border.bounds.maxX - 3.0,
+                border.bounds.maxY - 3.0
+            };
+            if (spikeCore.maxX > spikeCore.minX && spikeCore.maxY > spikeCore.minY &&
+                newOuter.intersects(spikeCore)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (!newOuter.intersects(border.bounds)) {
+            continue;
+        }
+
+        // Diagonal slope ramp handling (floor slopes rot 0/90 vs ceiling slopes rot 180/270)
+        if (border.kind == BorderKind::BlueSlope) {
+            int32_t rot = static_cast<int32_t>(std::round(border.rotationDeg)) % 360;
+            if (rot < 0) rot += 360;
+            const bool isCeilingSlope = (rot == 180 || rot == 270);
+            const double rampY = evaluateSlopeSurfaceY(border, x, isCeilingSlope);
+
+            if (!isCeilingSlope) {
+                if ((y - halfH) < rampY - 12.0 && newInner.intersects(border.bounds)) {
+                    return false;
+                }
+                if (y - halfH < rampY) {
+                    if (gamemode == Gamemode::Wave) {
+                        y = rampY + halfH + 0.5;
+                    } else if (!gravityFlipped) {
+                        y = rampY + halfH;
+                        vy = std::max(0.0, vy);
+                        isGrounded = true;
+                    }
+                }
+            } else {
+                if ((y + halfH) > rampY + 12.0 && newInner.intersects(border.bounds)) {
+                    return false;
+                }
+                if (y + halfH > rampY) {
+                    if (gamemode == Gamemode::Wave) {
+                        y = rampY - halfH - 0.5;
+                    } else if (gravityFlipped) {
+                        y = rampY - halfH;
+                        vy = std::min(0.0, vy);
+                        isGrounded = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Wave dies on any non-D-block solid block (and never clips through front walls)
+        if (gamemode == Gamemode::Wave) {
+            const bool canWaveSlide =
+                border.kind == BorderKind::BluePassablePlatform ||
+                border.kind == BorderKind::BlueDBlockSolid ||
+                hasActiveDBlock;
+            if (!canWaveSlide) {
+                return false;
+            }
+            if (prevBottom >= border.bounds.maxY - 6.0) {
+                y = border.bounds.maxY + halfH;
+                vy = 0.0;
+                continue;
+            }
+            if (prevTop <= border.bounds.minY + 6.0) {
+                y = border.bounds.minY - halfH;
+                vy = 0.0;
+                continue;
+            }
+            if (newInner.intersects(border.bounds)) {
+                return false;
+            }
+            continue;
+        }
+
+        const bool canFloorSlide =
+            !gravityFlipped ||
+            gamemode == Gamemode::Ship ||
+            gamemode == Gamemode::UFO ||
+            gamemode == Gamemode::OldSwing ||
+            gamemode == Gamemode::NewSwing;
+
+        if (canFloorSlide && vy <= 30.0 && prevBottom >= border.bounds.maxY - 12.0) {
+            y = border.bounds.maxY + halfH;
+            vy = 0.0;
+            if (!gravityFlipped) {
+                isGrounded = true;
+            }
+            continue;
+        }
+
+        const bool canRoofSlide =
+            gravityFlipped ||
+            gamemode == Gamemode::Ship ||
+            gamemode == Gamemode::UFO ||
+            gamemode == Gamemode::OldSwing ||
+            gamemode == Gamemode::NewSwing ||
+            border.kind == BorderKind::BlueHBlockSolid;
+
+        if (canRoofSlide && vy >= -30.0 && prevTop <= border.bounds.minY + 12.0) {
+            y = border.bounds.minY - halfH;
+            vy = 0.0;
+            if (gravityFlipped) {
+                isGrounded = true;
+            }
+            continue;
+        }
+
+        if (border.kind == BorderKind::BluePassablePlatform) {
+            continue;
+        }
+
+        if (newInner.intersects(border.bounds)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 double findSafeCorridorY(
@@ -358,8 +541,8 @@ bool PhysicsEngine::stepTick(
     outNearestHazardDist = 1e9;
 
     const double prevY = state.y;
-    const double halfH = state.isMini ? 9.0 : 15.0;
-    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
+    const double prevDualY = state.dualY;
+    const double prevHalfH = playerHalfHeight(state);
 
     state.tick += 1;
     state.timeSec = static_cast<double>(state.tick) * kDt;
@@ -377,7 +560,7 @@ bool PhysicsEngine::stepTick(
         state.x += vx * kDt;
     }
 
-    // 2. Check portals at current hitbox
+    // 2. Check portals at primary and secondary dual hitboxes
     const AABB outerBox = state.outerHitbox();
     for (const auto& portal : localPortals) {
         if (!outerBox.intersects(portal.bounds)) continue;
@@ -390,56 +573,126 @@ bool PhysicsEngine::stepTick(
                     state.y = dest.bounds.centerY();
                     state.vy = 0.0;
                     if (state.isDual) {
-                        state.dualY = std::clamp(state.y + (state.dualGravityFlipped ? 60.0 : -60.0), 15.0, 285.0);
+                        state.dualY = state.y;
                     }
                     break;
                 }
             }
         } else {
-            applyPortal(state, portal.kind);
+            applyPortalToIcon(state, portal.kind, false);
         }
     }
 
-    // 3. Check pads, coins, and orbs
+    if (state.isDual) {
+        const AABB dualOuterBox = state.dualOuterHitbox();
+        for (const auto& portal : localPortals) {
+            if (!dualOuterBox.intersects(portal.bounds)) continue;
+            if (portal.kind != PortalKind::TeleportIn) {
+                applyPortalToIcon(state, portal.kind, true);
+            }
+        }
+    }
+
+    const double activeHalfH = playerHalfHeight(state);
+    const double gSign = state.gravityFlipped ? -1.0 : 1.0;
+    const double miniJumpScale = state.isMini ? 0.885 : 1.0;
+
+    // 3. Check pads, coins, D-blocks, and orbs for primary & dual icons
     bool dashActivated = false;
     bool insideDashOrb = false;
+    bool hasActiveDBlock = false;
+    bool dualHasActiveDBlock = false;
+
+    const AABB postPortalOuter = state.outerHitbox();
+    const AABB postPortalDualOuter = state.dualOuterHitbox();
+
     for (const auto& obj : localInteractives) {
-        if (!outerBox.intersects(obj.bounds)) continue;
+        const bool hitPrimary = postPortalOuter.intersects(obj.bounds);
+        const bool hitDual = state.isDual && postPortalDualOuter.intersects(obj.bounds);
+        if (!hitPrimary && !hitDual) continue;
 
         if (obj.kind == InteractiveKind::SecretOrUserCoin) {
             outCollectedCoin = true;
             continue;
         }
-        if (obj.kind == InteractiveKind::DashOrb) {
+        if (obj.kind == InteractiveKind::DBlockModifier) {
+            if (hitPrimary) hasActiveDBlock = true;
+            if (hitDual) dualHasActiveDBlock = true;
+            continue;
+        }
+        if (obj.kind == InteractiveKind::DashOrb && hitPrimary) {
             insideDashOrb = true;
         }
 
-        if (obj.kind == InteractiveKind::YellowPad ||
+        const bool isPad =
+            obj.kind == InteractiveKind::YellowPad ||
             obj.kind == InteractiveKind::PinkPad ||
             obj.kind == InteractiveKind::RedPad ||
             obj.kind == InteractiveKind::BluePad ||
-            obj.kind == InteractiveKind::SpiderPad) {
-            applyPadImpulse(state, obj.kind, localBorders, floorY, ceilingY);
-            outTriggeredOrbOrPad = true;
-        } else if (clickedThisTick &&
-                   applyOrbImpulse(state, obj.kind, localBorders, floorY, ceilingY, dashActivated)) {
-            outTriggeredOrbOrPad = true;
+            obj.kind == InteractiveKind::SpiderPad;
+
+        if (isPad) {
+            if (hitPrimary) {
+                applyPadImpulseFor(
+                    state.x, state.y, state.vy, state.gravityFlipped, state.isGrounded,
+                    activeHalfH, state.isMini, obj.kind, localBorders, floorY, ceilingY
+                );
+                outTriggeredOrbOrPad = true;
+            }
+            if (hitDual) {
+                applyPadImpulseFor(
+                    state.x, state.dualY, state.dualVy, state.dualGravityFlipped, state.dualIsGrounded,
+                    activeHalfH, state.isMini, obj.kind, localBorders, floorY, ceilingY
+                );
+                outTriggeredOrbOrPad = true;
+            }
+        } else if (clickedThisTick) {
+            if (hitPrimary && applyOrbImpulseFor(
+                state.x, state.y, state.vy, state.gravityFlipped, state.isGrounded,
+                activeHalfH, state.isMini, obj.kind, localBorders, floorY, ceilingY, dashActivated
+            )) {
+                outTriggeredOrbOrPad = true;
+            }
+            if (hitDual) {
+                bool dummyDash = false;
+                if (applyOrbImpulseFor(
+                    state.x, state.dualY, state.dualVy, state.dualGravityFlipped, state.dualIsGrounded,
+                    activeHalfH, state.isMini, obj.kind, localBorders, floorY, ceilingY, dummyDash
+                )) {
+                    outTriggeredOrbOrPad = true;
+                }
+            }
         }
     }
 
     const bool sustainingDash = isHolding && (dashActivated || (wasHolding && std::abs(state.vy) < 1e-3 && !state.isGrounded && insideDashOrb));
 
-    // 4. Gamemode vertical kinematics
+    // 4. Gamemode vertical kinematics (Primary Icon)
     if (sustainingDash) {
         state.vy = 0.0;
         state.isGrounded = false;
     } else {
         switch (state.gamemode) {
             case Gamemode::Cube:
+            case Gamemode::Unknown: {
+                if (state.isGrounded && (clickedThisTick || isHolding)) {
+                    state.vy = kJumpVelCube * gSign * miniJumpScale;
+                    state.isGrounded = false;
+                }
+                if (!state.isGrounded) {
+                    state.vy += kGravityCube * gSign * kDt;
+                    state.vy = std::clamp(state.vy, kMaxFallVel, kMaxRiseVel);
+                }
+                state.y += state.vy * kDt;
+                break;
+            }
+
             case Gamemode::Robot: {
                 if (state.isGrounded && (clickedThisTick || isHolding)) {
-                    state.vy = kJumpVelCube * gSign;
+                    state.vy = kRobotBaseImpulse * gSign * miniJumpScale;
                     state.isGrounded = false;
+                } else if (!state.isGrounded && isHolding && (state.vy * gSign) > 80.0) {
+                    state.vy += kRobotHoldBoost * gSign * kDt;
                 }
                 if (!state.isGrounded) {
                     state.vy += kGravityCube * gSign * kDt;
@@ -484,7 +737,8 @@ bool PhysicsEngine::stepTick(
 
             case Gamemode::Wave: {
                 const double waveDir = isHolding ? gSign : -gSign;
-                state.vy = vx * waveDir;
+                const double miniWaveBoost = state.isMini ? 2.0 : 1.0;
+                state.vy = vx * waveDir * miniWaveBoost;
                 state.y += state.vy * kDt;
                 state.isGrounded = false;
                 break;
@@ -492,7 +746,10 @@ bool PhysicsEngine::stepTick(
 
             case Gamemode::Spider: {
                 if (state.isGrounded && clickedThisTick) {
-                    performSpiderTeleport(state, localBorders, floorY, ceilingY);
+                    performSpiderTeleportFor(
+                        state.x, state.y, state.vy, state.gravityFlipped, state.isGrounded,
+                        activeHalfH, state.isMini, localBorders, floorY, ceilingY
+                    );
                 } else if (!state.isGrounded) {
                     state.vy += kGravityCube * gSign * kDt;
                     state.vy = std::clamp(state.vy, kMaxFallVel, kMaxRiseVel);
@@ -513,11 +770,6 @@ bool PhysicsEngine::stepTick(
                 state.isGrounded = false;
                 break;
             }
-
-            default: {
-                state.y += state.vy * kDt;
-                break;
-            }
         }
     }
 
@@ -526,10 +778,24 @@ bool PhysicsEngine::stepTick(
         const double dSign = state.dualGravityFlipped ? -1.0 : 1.0;
         switch (state.gamemode) {
             case Gamemode::Cube:
+            case Gamemode::Unknown: {
+                if (state.dualIsGrounded && (clickedThisTick || isHolding)) {
+                    state.dualVy = kJumpVelCube * dSign * miniJumpScale;
+                    state.dualIsGrounded = false;
+                }
+                if (!state.dualIsGrounded) {
+                    state.dualVy += kGravityCube * dSign * kDt;
+                    state.dualVy = std::clamp(state.dualVy, kMaxFallVel, kMaxRiseVel);
+                }
+                state.dualY += state.dualVy * kDt;
+                break;
+            }
             case Gamemode::Robot: {
                 if (state.dualIsGrounded && (clickedThisTick || isHolding)) {
-                    state.dualVy = kJumpVelCube * dSign;
+                    state.dualVy = kRobotBaseImpulse * dSign * miniJumpScale;
                     state.dualIsGrounded = false;
+                } else if (!state.dualIsGrounded && isHolding && (state.dualVy * dSign) > 80.0) {
+                    state.dualVy += kRobotHoldBoost * dSign * kDt;
                 }
                 if (!state.dualIsGrounded) {
                     state.dualVy += kGravityCube * dSign * kDt;
@@ -570,43 +836,61 @@ bool PhysicsEngine::stepTick(
             }
             case Gamemode::Wave: {
                 const double waveDir = isHolding ? dSign : -dSign;
-                state.dualVy = vx * waveDir;
+                const double miniWaveBoost = state.isMini ? 2.0 : 1.0;
+                state.dualVy = vx * waveDir * miniWaveBoost;
                 state.dualY += state.dualVy * kDt;
                 state.dualIsGrounded = false;
                 break;
             }
-            default: {
+            case Gamemode::Spider: {
+                if (state.dualIsGrounded && clickedThisTick) {
+                    performSpiderTeleportFor(
+                        state.x, state.dualY, state.dualVy, state.dualGravityFlipped, state.dualIsGrounded,
+                        activeHalfH, state.isMini, localBorders, floorY, ceilingY
+                    );
+                } else if (!state.dualIsGrounded) {
+                    state.dualVy += kGravityCube * dSign * kDt;
+                    state.dualVy = std::clamp(state.dualVy, kMaxFallVel, kMaxRiseVel);
+                    state.dualY += state.dualVy * kDt;
+                }
+                break;
+            }
+            case Gamemode::OldSwing:
+            case Gamemode::NewSwing: {
+                if (clickedThisTick) {
+                    state.dualGravityFlipped = !state.dualGravityFlipped;
+                }
+                const double swingSign = state.dualGravityFlipped ? -1.0 : 1.0;
+                state.dualVy += kGravityShip * 1.15 * swingSign * kDt;
+                state.dualVy = std::clamp(state.dualVy, -450.0, 450.0);
                 state.dualY += state.dualVy * kDt;
+                state.dualIsGrounded = false;
                 break;
             }
         }
 
         state.dualIsGrounded = false;
-        if (state.dualY - halfH <= floorY) {
-            state.dualY = floorY + halfH;
+        if (state.dualY - activeHalfH <= floorY) {
+            state.dualY = floorY + activeHalfH;
+            state.dualVy = 0.0;
             if (!state.dualGravityFlipped) {
-                state.dualVy = 0.0;
                 state.dualIsGrounded = true;
-            } else {
-                state.dualVy = 0.0;
             }
         }
         const double dualCeil = std::max(ceilingY, 300.0);
-        if (state.dualY + halfH >= dualCeil) {
-            state.dualY = dualCeil - halfH;
+        if (state.dualY + activeHalfH >= dualCeil) {
+            state.dualY = dualCeil - activeHalfH;
+            state.dualVy = 0.0;
             if (state.dualGravityFlipped) {
-                state.dualVy = 0.0;
                 state.dualIsGrounded = true;
-            } else {
-                state.dualVy = 0.0;
             }
         }
     }
 
-    // 5. Base ground & ceiling bounds
+    // 5. Base ground & ceiling bounds (Primary Icon)
     state.isGrounded = false;
-    if (state.y - halfH <= floorY) {
-        state.y = floorY + halfH;
+    if (state.y - activeHalfH <= floorY) {
+        state.y = floorY + activeHalfH;
         if (!state.gravityFlipped) {
             state.vy = 0.0;
             state.isGrounded = true;
@@ -616,8 +900,8 @@ bool PhysicsEngine::stepTick(
     }
 
     const double effectiveCeiling = std::max(ceilingY, 300.0);
-    if (state.y + halfH >= effectiveCeiling) {
-        state.y = effectiveCeiling - halfH;
+    if (state.y + activeHalfH >= effectiveCeiling) {
+        state.y = effectiveCeiling - activeHalfH;
         if (state.gravityFlipped) {
             state.vy = 0.0;
             state.isGrounded = true;
@@ -626,112 +910,25 @@ bool PhysicsEngine::stepTick(
         }
     }
 
-    // 6. Border collision, slope ramps, & swept platform/ceiling sliding
+    // 6. Border collision, slope ramps, & swept platform/ceiling sliding (Primary + Dual)
     const AABB newOuter = state.outerHitbox();
     const AABB newInner = state.innerSolidHitbox();
-    const double prevBottom = prevY - halfH;
-    const double prevTop = prevY + halfH;
+    if (!resolveIconBorders(
+        state.x, state.y, state.vy, state.gravityFlipped, state.isGrounded,
+        state.gamemode, activeHalfH, prevHalfH, prevY,
+        newOuter, newInner, hasActiveDBlock, localBorders, outNearestHazardDist
+    )) {
+        return false;
+    }
 
-    for (const auto& border : localBorders) {
-        const double dx = std::max({0.0, border.bounds.minX - newOuter.maxX, newOuter.minX - border.bounds.maxX});
-        const double dy = std::max({0.0, border.bounds.minY - newOuter.maxY, newOuter.minY - border.bounds.maxY});
-        const double dist = std::hypot(dx, dy);
-        if (dist < outNearestHazardDist) {
-            outNearestHazardDist = dist;
-        }
-
-        if (border.kind == BorderKind::RedLethal) {
-            AABB spikeCore{
-                border.bounds.minX + 3.0,
-                border.bounds.minY + 3.0,
-                border.bounds.maxX - 3.0,
-                border.bounds.maxY - 3.0
-            };
-            if (spikeCore.maxX > spikeCore.minX && spikeCore.maxY > spikeCore.minY &&
-                newOuter.intersects(spikeCore)) {
-                return false;
-            }
-            continue;
-        }
-
-        if (!newOuter.intersects(border.bounds)) {
-            continue;
-        }
-
-        // Diagonal slope ramp handling (distinguish floor slopes rot 0/90 vs ceiling slopes rot 180/270)
-        if (border.kind == BorderKind::BlueSlope) {
-            int32_t rot = static_cast<int32_t>(std::round(border.rotationDeg)) % 360;
-            if (rot < 0) rot += 360;
-            const bool isCeilingSlope = (rot == 180 || rot == 270);
-            const double rampY = evaluateSlopeSurfaceY(border, state.x, isCeilingSlope);
-
-            if (!isCeilingSlope) {
-                if (state.y - halfH < rampY) {
-                    if (state.gamemode == Gamemode::Wave) {
-                        // Wave slides along D-block/slope boundary instead of clipping through
-                        state.y = rampY + halfH + 0.5;
-                    } else if (!state.gravityFlipped) {
-                        state.y = rampY + halfH;
-                        state.vy = std::max(0.0, state.vy);
-                        state.isGrounded = true;
-                    }
-                }
-            } else {
-                if (state.y + halfH > rampY) {
-                    if (state.gamemode == Gamemode::Wave) {
-                        state.y = rampY - halfH - 0.5;
-                    } else if (state.gravityFlipped) {
-                        state.y = rampY - halfH;
-                        state.vy = std::min(0.0, state.vy);
-                        state.isGrounded = true;
-                    }
-                }
-            }
-            continue;
-        }
-
-        const bool canFloorSlide =
-            !state.gravityFlipped ||
-            state.gamemode == Gamemode::Ship ||
-            state.gamemode == Gamemode::UFO ||
-            state.gamemode == Gamemode::Wave ||
-            state.gamemode == Gamemode::OldSwing ||
-            state.gamemode == Gamemode::NewSwing;
-
-        const bool waveFloorSlide = (state.gamemode == Gamemode::Wave && prevBottom >= border.bounds.maxY - 6.0);
-        if ((canFloorSlide && state.vy <= 30.0 && prevBottom >= border.bounds.maxY - 12.0) || waveFloorSlide) {
-            state.y = border.bounds.maxY + halfH;
-            state.vy = 0.0;
-            if (!state.gravityFlipped) {
-                state.isGrounded = true;
-            }
-            continue;
-        }
-
-        const bool canRoofSlide =
-            state.gravityFlipped ||
-            state.gamemode == Gamemode::Ship ||
-            state.gamemode == Gamemode::UFO ||
-            state.gamemode == Gamemode::Wave ||
-            state.gamemode == Gamemode::OldSwing ||
-            state.gamemode == Gamemode::NewSwing ||
-            border.kind == BorderKind::BlueHBlockSolid;
-
-        const bool waveRoofSlide = (state.gamemode == Gamemode::Wave && prevTop <= border.bounds.minY + 6.0);
-        if ((canRoofSlide && state.vy >= -30.0 && prevTop <= border.bounds.minY + 12.0) || waveRoofSlide) {
-            state.y = border.bounds.minY - halfH;
-            state.vy = 0.0;
-            if (state.gravityFlipped) {
-                state.isGrounded = true;
-            }
-            continue;
-        }
-
-        if (border.kind == BorderKind::BluePassablePlatform) {
-            continue;
-        }
-
-        if (newInner.intersects(border.bounds)) {
+    if (state.isDual) {
+        const AABB newDualOuter = state.dualOuterHitbox();
+        const AABB newDualInner = state.dualInnerHitbox();
+        if (!resolveIconBorders(
+            state.x, state.dualY, state.dualVy, state.dualGravityFlipped, state.dualIsGrounded,
+            state.gamemode, activeHalfH, prevHalfH, prevDualY,
+            newDualOuter, newDualInner, dualHasActiveDBlock, localBorders, outNearestHazardDist
+        )) {
             return false;
         }
     }
@@ -775,12 +972,12 @@ void PhysicsEngine::solveLevel(
 
     PlayerState initial{};
     initial.x = 0.0;
-    initial.y = params.floorY + (summary.metadata.startsMini ? 9.0 : 15.0);
     initial.gamemode = summary.metadata.startingGamemode;
     initial.speed = summary.metadata.startingSpeed;
     initial.isMini = summary.metadata.startsMini;
     initial.gravityFlipped = summary.metadata.startsFlippedGravity;
     initial.isDual = summary.metadata.startsDual;
+    initial.y = params.floorY + playerHalfHeight(initial);
     initial.isGrounded = !initial.gravityFlipped;
 
     std::vector<BeamBranch> beam;
@@ -803,6 +1000,7 @@ void PhysicsEngine::solveLevel(
     emitLiveSnapshot(summary, beam, furthestBranch, targetEndX, 0, params.progressCallback);
 
     while (tick < maxTicks && !beam.empty()) {
+<<<<<<< HEAD
         if (params.progressCallback) {
             const auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPreviewEmit).count() >= 28) {
@@ -811,6 +1009,9 @@ void PhysicsEngine::solveLevel(
             }
         }
         // Adaptive step: finer 2-tick (120Hz) control for tight Wave/Ship/3x-4x corridors
+=======
+        // Adaptive step: finer 1-tick (240Hz) control for tight Wave/Ship/3x-4x corridors
+>>>>>>> origin/gemini-implementation/blast-processing-fix
         bool needsFineStep = false;
         for (const auto& b : beam) {
             if (b.state.gamemode == Gamemode::Wave ||
@@ -975,17 +1176,16 @@ void PhysicsEngine::solveLevel(
                 }
             }
             const double vx = speedUnitsPerSec(recovered.state.speed);
-            const double halfH = recovered.state.isMini ? 9.0 : 15.0;
+            const double halfH = playerHalfHeight(recovered.state);
             const double prevStrain = recovered.strain;
             for (uint32_t s = 0; s < 48; ++s) {
                 recovered.state.tick += 1;
                 recovered.state.timeSec = static_cast<double>(recovered.state.tick) * kDt;
                 recovered.state.x += vx * kDt;
-                // Apply any portals crossed during the trigger-moved section
                 const AABB pBox = recovered.state.outerHitbox();
                 for (const auto& portal : summary.portals) {
                     if (pBox.intersects(portal.bounds)) {
-                        applyPortal(recovered.state, portal.kind);
+                        applyPortalToIcon(recovered.state, portal.kind, false);
                     }
                 }
                 if (s % 12 == 0) {
@@ -1002,7 +1202,6 @@ void PhysicsEngine::solveLevel(
             }
             recovered.state.vy = 0.0;
             recovered.usedTriggerBypass = true;
-            // Inherit local pacing rather than injecting an artificial square-wave spike
             recovered.strain = prevStrain + 1.2;
             nextCandidates.push_back(std::move(recovered));
         }

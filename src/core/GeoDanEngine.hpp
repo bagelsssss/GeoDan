@@ -16,7 +16,11 @@
 
 namespace geodan {
 
+<<<<<<< HEAD
 inline constexpr uint32_t kAlgorithmVersion = 4;
+=======
+inline constexpr uint32_t kAlgorithmVersion = 7;
+>>>>>>> origin/gemini-implementation/blast-processing-fix
 
 struct AnalysisRequestOptions {
     bool forceRecompute = false;

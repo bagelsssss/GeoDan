@@ -13,28 +13,6 @@
 
 using namespace geode::prelude;
 
-namespace {
-
-std::string resolveLevelAudioPath(GJGameLevel* level) {
-    if (!level) return "";
-    if (level->m_songID > 0) {
-        std::string customPath = MusicDownloadManager::sharedState()->pathForSong(level->m_songID);
-        if (!customPath.empty()) {
-            return customPath;
-        }
-    }
-    std::string trackFile = LevelTools::getAudioFileName(level->m_audioTrack);
-    if (!trackFile.empty()) {
-        std::string full = CCFileUtils::sharedFileUtils()->fullPathForFilename(trackFile.c_str(), false);
-        if (!full.empty() && full != trackFile) {
-            return full;
-        }
-    }
-    return "";
-}
-
-} // namespace
-
 // 1. Online / Custom Level Page (with Stage 9 Inline Dan & OD Badge + Auto-Analyze setting)
 class $modify(GeoDanLevelInfoLayer, LevelInfoLayer) {
     struct Fields {
@@ -108,11 +86,7 @@ class $modify(GeoDanLevelInfoLayer, LevelInfoLayer) {
         std::string rawLevel = ZipUtils::decompressString(encoded, false, 0);
         if (rawLevel.empty()) rawLevel = encoded;
 
-        geodan::AnalysisRequestOptions opts{};
-        opts.audioFilePath = resolveLevelAudioPath(m_level);
-        opts.beamWidth = static_cast<uint32_t>(
-            std::clamp<int64_t>(Mod::get()->getSettingValue<int64_t>("beam-width"), 32, 256)
-        );
+        auto opts = geodan::ui::buildAnalysisRequestOptions(m_level, false);
 
         const int64_t lvlId = static_cast<int64_t>(m_level->m_levelID);
         const std::string lvlName = m_level->m_levelName;
@@ -242,7 +216,6 @@ class $modify(GeoDanPauseLayer, PauseLayer) {
         }
     }
 };
-
 
 // 4. Custom / Created Level Page (below top-left Back button)
 class $modify(GeoDanEditLevelLayer, EditLevelLayer) {
