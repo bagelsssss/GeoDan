@@ -286,6 +286,438 @@ void GeoDanPopup::update(float dt) {
     Popup::update(dt);
 
     // 1. Clamp horizontal skillset scroll bounds
+    if (m_skillScroll && m_scrollThumb && m_skillScroll->m_contentLayer) {
+        const float viewW = m_skillScroll->getContentWidth();
+        const float contentW = m_skillScroll->m_contentLayer->getContentWidth();
+        const float maxScroll = std::max(1.f, contentW - viewW);
+        const float curX = -m_skillScroll->m_contentLayer->getPositionX();
+        const float progress = std::clamp(curX / maxScroll, 0.f, 1.f);
+
+        const float trackW = viewW;
+        const float thumbW = m_scrollThumb->getContentWidth();
+        const float travel = std::max(0.f, trackW - thumbW);
+        m_scrollThumb->setPositionX(14.f + progress * travel);
+    }
+
+    // 2. Live Analysis Debug Preview inside Diff Graph box while analyzing
+    if (m_isAnalyzing && m_level) {
+        m_analyzeElapsedSec += dt;
+        const auto prog = GeoDanEngine::get().getProgress(static_cast<int64_t>(m_level->m_levelID));
+
+        if (m_timeAnalyzeLbl) {
+            std::string tStr = fmt::format("TIME TO ANALYZE: {:.1f}s", m_analyzeElapsedSec);
+            m_timeAnalyzeLbl->setString(tStr.c_str());
+        }
+
+        if (m_liveStatusLbl) {
+            std::string sStr = prog.statusText.empty()
+                ? "Analyzing 240 TPS trajectories..."
+                : prog.statusText;
+            m_liveStatusLbl->setString(sStr.c_str());
+        }
+
+        if (m_liveGraphNode) {
+            m_liveGraphNode->clear();
+
+            const float rightW = m_rightContent->getContentWidth();
+            const float graphX = 14.f;
+            const float graphY = 22.f;
+            const float graphW = rightW - 28.f;
+            const float graphH = 82.f;
+
+            if (prog.liveViewport.has_value()) {
+                const auto& snap = *prog.liveViewport;
+                const double viewMinX = snap.leadPlayer.x - 105.0;
+                const double viewMaxX = snap.leadPlayer.x + 335.0;
+                const double viewW = std::max(1.0, viewMaxX - viewMinX);
+
+                const double centerY = std::max(135.0, snap.leadPlayer.y);
+                const double viewMinY = std::max(-15.0, centerY - 145.0);
+                const double viewMaxY = viewMinY + 290.0;
+                const double viewH = viewMaxY - viewMinY;
+
+                auto toScreen = [&](double wx, double wy) -> CCPoint {
+                    const float sx = graphX + static_cast<float>((wx - viewMinX) / viewW) * graphW;
+                    const float sy = graphY + 5.f + static_cast<float>((wy - viewMinY) / viewH) * (graphH - 8.f);
+                    return {sx, sy};
+                };
+
+                auto drawBox = [&](const hitboarder::AABB& box, ccColor4F fill, ccColor4F border, float borderW = 0.8f) {
+                    CCPoint p0 = toScreen(box.minX, box.minY);
+                    CCPoint p1 = toScreen(box.maxX, box.maxY);
+                    if (p1.x - p0.x < 1.5f) p1.x = p0.x + 1.5f;
+                    if (p1.y - p0.y < 1.5f) p1.y = p0.y + 1.5f;
+                    CCPoint verts[4] = {
+                        {p0.x, p0.y},
+                        {p1.x, p0.y},
+                        {p1.x, p1.y},
+                        {p0.x, p1.y}
+                    };
+                    m_liveGraphNode->drawPolygon(verts, 4, fill, borderW, border);
+                };
+
+                // 1. Scrolling vertical grid lines every 150 GD units (5 blocks)
+                const double firstGridX = std::floor(viewMinX / 150.0) * 150.0;
+                for (double gx = firstGridX; gx <= viewMaxX; gx += 150.0) {
+                    m_liveGraphNode->drawSegment(
+                        toScreen(gx, viewMinY),
+                        toScreen(gx, viewMaxY),
+                        0.5f,
+                        ccc4f(1.0f, 1.0f, 1.0f, 0.08f)
+                    );
+                }
+
+                // 2. Floor line (y = 0)
+                if (viewMinY <= 0.0 && viewMaxY >= 0.0) {
+                    m_liveGraphNode->drawSegment(
+                        toScreen(viewMinX, 0.0),
+                        toScreen(viewMaxX, 0.0),
+                        1.1f,
+                        ccc4f(0.45f, 0.70f, 1.0f, 0.65f)
+                    );
+                }
+
+                // 3. Portals
+                for (const auto& portal : snap.visiblePortals) {
+                    drawBox(
+                        portal.bounds,
+                        ccc4f(0.20f, 0.85f, 0.45f, 0.20f),
+                        ccc4f(0.30f, 0.95f, 0.55f, 0.75f),
+                        0.75f
+                    );
+                }
+
+                // 4. Orbs, Pads & Coins
+                for (const auto& obj : snap.visibleInteractives) {
+                    const bool isCoin = (obj.kind == hitboarder::InteractiveKind::SecretOrUserCoin);
+                    drawBox(
+                        obj.bounds,
+                        isCoin ? ccc4f(1.0f, 0.85f, 0.15f, 0.48f) : ccc4f(1.0f, 0.90f, 0.25f, 0.32f),
+                        isCoin ? ccc4f(1.0f, 0.92f, 0.30f, 0.95f) : ccc4f(1.0f, 0.55f, 0.90f, 0.88f),
+                        0.75f
+                    );
+                }
+
+                // 5. Solid & Lethal BorderBoxes (Hitboarders)
+                for (const auto& border : snap.visibleBorders) {
+                    if (border.kind == hitboarder::BorderKind::RedLethal) {
+                        drawBox(
+                            border.bounds,
+                            ccc4f(0.95f, 0.18f, 0.22f, 0.38f),
+                            ccc4f(1.0f, 0.28f, 0.32f, 0.95f),
+                            0.85f
+                        );
+                    } else if (border.kind == hitboarder::BorderKind::BluePassablePlatform) {
+                        drawBox(
+                            border.bounds,
+                            ccc4f(0.25f, 0.75f, 0.95f, 0.14f),
+                            ccc4f(0.45f, 0.85f, 1.0f, 0.65f),
+                            0.65f
+                        );
+                    } else {
+                        drawBox(
+                            border.bounds,
+                            ccc4f(0.18f, 0.55f, 0.95f, 0.28f),
+                            ccc4f(0.35f, 0.78f, 1.0f, 0.88f),
+                            0.80f
+                        );
+                    }
+                }
+
+                // 6. Active Beam Search Ghost Branches
+                for (const auto& ghost : snap.ghostBranches) {
+                    drawBox(
+                        ghost.outerHitbox(),
+                        ccc4f(0.35f, 0.90f, 1.0f, 0.08f),
+                        ccc4f(0.35f, 0.90f, 1.0f, 0.34f),
+                        0.55f
+                    );
+                }
+
+                // 7. Lead Player Trajectory Trail
+                for (size_t i = 0; i + 1 < snap.trail.size(); ++i) {
+                    m_liveGraphNode->drawSegment(
+                        toScreen(snap.trail[i].x, snap.trail[i].y),
+                        toScreen(snap.trail[i + 1].x, snap.trail[i + 1].y),
+                        1.2f,
+                        ccc4f(0.45f, 1.0f, 0.75f, 0.82f)
+                    );
+                }
+
+                // 8. Lead Player Outer Hitbox (Green) + Inner Solid Core (Red)
+                drawBox(
+                    snap.leadPlayer.outerHitbox(),
+                    ccc4f(0.15f, 0.95f, 0.35f, 0.42f),
+                    ccc4f(0.25f, 1.0f, 0.45f, 1.0f),
+                    1.15f
+                );
+                drawBox(
+                    snap.leadPlayer.innerSolidHitbox(),
+                    ccc4f(1.0f, 0.20f, 0.25f, 0.82f),
+                    ccc4f(1.0f, 0.35f, 0.35f, 1.0f),
+                    0.85f
+                );
+
+                if (snap.leadPlayer.isDual) {
+                    drawBox(
+                        snap.leadPlayer.dualOuterHitbox(),
+                        ccc4f(0.25f, 0.85f, 1.0f, 0.38f),
+                        ccc4f(0.40f, 0.92f, 1.0f, 1.0f),
+                        1.0f
+                    );
+                    drawBox(
+                        snap.leadPlayer.dualInnerHitbox(),
+                        ccc4f(1.0f, 0.20f, 0.25f, 0.82f),
+                        ccc4f(1.0f, 0.35f, 0.35f, 1.0f),
+                        0.85f
+                    );
+                }
+            }
+
+            // Progress bar strip along bottom of preview box
+            const float frac = std::clamp(prog.fraction, 0.05f, 0.98f);
+            m_liveGraphNode->drawSegment(
+                {graphX + 3.f, graphY + 2.5f},
+                {graphX + 3.f + (graphW - 6.f) * frac, graphY + 2.5f},
+                2.0f,
+                ccc4f(0.35f, 0.95f, 0.65f, 0.95f)
+            );
+        }
+    }
+
+    // 3. Diff Graph mouse hover crosshair + percentage/time/rating tooltip
+    if (!m_isAnalyzing && m_rightContent && m_hoverDrawNode && m_hoverTooltipBg && m_hoverTooltipLbl && m_activeGraphSeries.size() >= 2) {
+        const float rightW = m_rightContent->getContentWidth();
+        const float graphX = 14.f;
+        const float graphY = 22.f;
+        const float graphW = rightW - 28.f;
+        const float graphH = 82.f;
+
+        const CCPoint mouseWorld = geode::cocos::getMousePos();
+        const CCPoint localPos = m_rightContent->convertToNodeSpace(mouseWorld);
+
+        const bool insideX = (localPos.x >= graphX && localPos.x <= graphX + graphW);
+        const bool insideY = (localPos.y >= graphY && localPos.y <= graphY + graphH);
+
+        if (insideX && insideY) {
+            const float innerLeft = graphX + 4.f;
+            const float innerW = std::max(1.f, graphW - 8.f);
+            const float u = std::clamp((localPos.x - innerLeft) / innerW, 0.f, 1.f);
+
+            const size_t n = m_activeGraphSeries.size();
+            const size_t idx = std::min(n - 1, static_cast<size_t>(std::round(u * static_cast<float>(n - 1))));
+            const float snapU = static_cast<float>(idx) / static_cast<float>(n - 1);
+            const float snapX = innerLeft + snapU * innerW;
+
+            const double val = m_activeGraphSeries[idx];
+            const double normY = (m_activeGraphMax > 0.0) ? std::clamp(val / m_activeGraphMax, 0.0, 1.0) : 0.0;
+            const float snapY = graphY + 6.f + static_cast<float>(normY) * (graphH - 14.f);
+
+            m_hoverDrawNode->clear();
+            m_hoverDrawNode->drawSegment(
+                {snapX, graphY + 2.f},
+                {snapX, graphY + graphH - 2.f},
+                1.0f,
+                ccc4f(1.f, 1.f, 1.f, 0.55f)
+            );
+            m_hoverDrawNode->drawDot({snapX, snapY}, 3.0f, ccc4f(1.f, 0.92f, 0.35f, 1.0f));
+
+            const double pct = static_cast<double>(snapU) * 100.0;
+            std::string tipText;
+            if (m_activeGraphDurationSec > 0.1) {
+                const int totalSec = static_cast<int>(std::round(static_cast<double>(snapU) * m_activeGraphDurationSec));
+                tipText = fmt::format("{:.0f}% ({}:{:02d}) | {:.2f}", pct, totalSec / 60, totalSec % 60, val);
+            } else {
+                tipText = fmt::format("{:.0f}% | {:.2f}", pct, val);
+            }
+
+            m_hoverTooltipLbl->setString(tipText.c_str());
+            const float padX = 6.f;
+            const float boxW = m_hoverTooltipLbl->getScaledContentWidth() + padX * 2.f;
+            const float boxH = 15.f;
+
+            float tipX = snapX - boxW * 0.5f;
+            tipX = std::clamp(tipX, graphX + 2.f, graphX + graphW - boxW - 2.f);
+            float tipY = (snapY + 18.f <= graphY + graphH - 2.f) ? (snapY + 6.f) : (snapY - boxH - 6.f);
+            tipY = std::clamp(tipY, graphY + 2.f, graphY + graphH - boxH - 2.f);
+
+            m_hoverTooltipBg->setContentSize({boxW, boxH});
+            m_hoverTooltipBg->setPosition({tipX, tipY});
+            m_hoverTooltipLbl->setPosition({tipX + boxW * 0.5f, tipY + boxH * 0.5f});
+
+            m_hoverDrawNode->setVisible(true);
+            m_hoverTooltipBg->setVisible(true);
+            m_hoverTooltipLbl->setVisible(true);
+        } else {
+            m_hoverDrawNode->setVisible(false);
+            m_hoverTooltipBg->setVisible(false);
+            m_hoverTooltipLbl->setVisible(false);
+        }
+    }
+}
+
+void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optResult) {
+    m_leftContent->removeAllChildren();
+    m_rightContent->removeAllChildren();
+    m_skillScroll = nullptr;
+    m_scrollThumb = nullptr;
+    m_liveClipNode = nullptr;
+    m_liveGraphNode = nullptr;
+    m_hoverDrawNode = nullptr;
+    m_hoverTooltipBg = nullptr;
+    m_hoverTooltipLbl = nullptr;
+    m_liveStatusLbl = nullptr;
+    m_timeAnalyzeLbl = nullptr;
+    m_activeGraphSeries.clear();
+    m_activeGraphMax = 1.0;
+    m_activeGraphDurationSec = 0.0;
+
+    const float leftW = m_leftContent->getContentWidth();
+    const float leftH = m_leftContent->getContentHeight();
+    const float rightW = m_rightContent->getContentWidth();
+    const float rightH = m_rightContent->getContentHeight();
+
+    // =========================================================================
+    // LEFT PANE
+    // =========================================================================
+    std::string lvlName = m_level ? std::string(m_level->m_levelName) : "Unknown Level";
+    auto nameLabel = CCLabelBMFont::create(lvlName.c_str(), "bigFont.fnt");
+    nameLabel->limitLabelWidth(leftW - 44.f, 0.55f, 0.25f);
+    nameLabel->setPosition({leftW * 0.5f + 6.f, leftH - 38.f});
+    m_leftContent->addChild(nameLabel);
+
+    const bool hasValid = optResult.has_value() && optResult->dan.isValid;
+
+    std::string spriteFile = hasValid
+        ? fmt::format("{}"_spr, optResult->dan.badgeFilename)
+        : std::string("01_1_mm.png"_spr);
+
+    auto badgeSprite = CCSprite::create(spriteFile.c_str());
+    if (!badgeSprite) {
+        badgeSprite = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
+    }
+    if (badgeSprite) {
+        const float targetW = 78.f;
+        const float sc = targetW / std::max(1.f, badgeSprite->getContentWidth());
+        badgeSprite->setScale(sc);
+        badgeSprite->setPosition({56.f, leftH - 108.f});
+        if (!hasValid) {
+            badgeSprite->setOpacity(120);
+        }
+        m_leftContent->addChild(badgeSprite);
+    }
+
+    std::string tierText = hasValid ? optResult->dan.displayLabel : (m_isAnalyzing ? "Analyzing..." : "Unrated");
+    std::string danNumText = hasValid ? fmt::format("{:.2f}", optResult->dan.danScore) : "--.--";
+
+    auto tierLbl = CCLabelBMFont::create(tierText.c_str(), "goldFont.fnt");
+    tierLbl->limitLabelWidth(92.f, 0.44f, 0.22f);
+    tierLbl->setPosition({56.f, leftH - 146.f});
+    m_leftContent->addChild(tierLbl);
+
+    auto danNumLbl = CCLabelBMFont::create(danNumText.c_str(), "bigFont.fnt");
+    danNumLbl->setScale(0.42f);
+    danNumLbl->setPosition({56.f, leftH - 162.f});
+    m_leftContent->addChild(danNumLbl);
+
+    std::string odValText = hasValid ? fmt::format("{:.2f}", optResult->gdodcd.overallDemand) : "--.--";
+    auto odValLbl = CCLabelBMFont::create(odValText.c_str(), "bigFont.fnt");
+    odValLbl->limitLabelWidth(86.f, 0.68f, 0.30f);
+    odValLbl->setPosition({150.f, leftH - 104.f});
+    m_leftContent->addChild(odValLbl);
+
+    auto odUnitLbl = CCLabelBMFont::create("OD", "bigFont.fnt");
+    odUnitLbl->setScale(0.58f);
+    odUnitLbl->setPosition({150.f, leftH - 128.f});
+    m_leftContent->addChild(odUnitLbl);
+
+    auto gdodcdWatermark = CCLabelBMFont::create("GDodc'd!", "chatFont.fnt");
+    gdodcdWatermark->setScale(0.75f);
+    gdodcdWatermark->setColor({185, 195, 215});
+    gdodcdWatermark->setPosition({150.f, leftH - 148.f});
+    m_leftContent->addChild(gdodcdWatermark);
+
+    if (hasValid) {
+        std::string ctx = std::string(gdodcd::lengthTagName(optResult->gdodcd.lengthTag));
+        for (size_t i = 0; i < std::min<size_t>(2, optResult->gdodcd.styleTags.size()); ++i) {
+            ctx += fmt::format(" | {}", gdodcd::styleTagName(optResult->gdodcd.styleTags[i]));
+        }
+        auto ctxLbl = CCLabelBMFont::create(ctx.c_str(), "chatFont.fnt");
+        ctxLbl->limitLabelWidth(leftW - 24.f, 0.65f, 0.35f);
+        ctxLbl->setColor({170, 225, 255});
+        ctxLbl->setPosition({leftW * 0.5f, 76.f});
+        m_leftContent->addChild(ctxLbl);
+    } else if (optResult.has_value() && !optResult->hitboarder.statusMessage.empty()) {
+        auto errLbl = CCLabelBMFont::create(optResult->hitboarder.statusMessage.c_str(), "chatFont.fnt");
+        errLbl->limitLabelWidth(leftW - 20.f, 0.58f, 0.30f);
+        errLbl->setColor({255, 160, 140});
+        errLbl->setPosition({leftW * 0.5f, 76.f});
+        m_leftContent->addChild(errLbl);
+    }
+
+    auto analyzeMenu = CCMenu::create();
+    analyzeMenu->setPosition({leftW * 0.5f, 40.f});
+    auto btnSpr = ButtonSprite::create(
+        m_isAnalyzing ? "Analyzing..." : "Analyze!",
+        130,
+        true,
+        "bigFont.fnt",
+        "GJ_button_01.png",
+        34.f,
+        0.65f
+    );
+    auto analyzeBtn = CCMenuItemSpriteExtra::create(
+        btnSpr,
+        this,
+        menu_selector(GeoDanPopup::onAnalyzeClicked)
+    );
+    analyzeBtn->setEnabled(!m_isAnalyzing);
+    analyzeMenu->addChild(analyzeBtn);
+    m_leftContent->addChild(analyzeMenu, 10);
+
+    // =========================================================================
+    // RIGHT PANE: Main Skillset Header + Cube Icon Gamemode Button
+    // =========================================================================
+    std::string mainHeader = "Main skillset: --";
+    if (hasValid) {
+        const auto mainId = optResult->gdodcd.mainSkillset;
+        const double mainScore = optResult->gdodcd.skillsetScores[static_cast<size_t>(mainId)].score;
+        mainHeader = fmt::format(
+            "Main skillset: {} ({:.2f})",
+            gdodcd::skillsetName(mainId),
+            mainScore
+        );
+    }
+    auto mainSkillLbl = CCLabelBMFont::create(mainHeader.c_str(), "bigFont.fnt");
+    mainSkillLbl->setAnchorPoint({0.f, 0.5f});
+    mainSkillLbl->limitLabelWidth(rightW - 52.f, 0.43f, 0.24f);
+    mainSkillLbl->setPosition({14.f, rightH - 24.f});
+    m_rightContent->addChild(mainSkillLbl);
+
+    // Cube Icon Button in top-right of right pane -> Opens Gamemode Breakdown Popup
+    auto cubeMenu = CCMenu::create();
+    cubeMenu->setPosition({rightW - 22.f, rightH - 23.f});
+    auto cubeBadge = createCubeButtonBadge();
+    auto cubeBtn = CCMenuItemSpriteExtra::create(
+        cubeBadge,
+        this,
+        menu_selector(GeoDanPopup::onGamemodesClicked)
+    );
+    cubeMenu->addChild(cubeBtn);
+    m_rightContent->addChild(cubeMenu, 10);
+
+    // =========================================================================
+    // RIGHT PANE: Horizontal Skillset Scrollbar (Skillsets ONLY — Gamemodes & Memory excluded)
+    // =========================================================================
+    std::vector<gdodcd::SkillsetBar> orderedSkills;
+    orderedSkills.reserve(gdodcd::kSkillsetCount);
+    for (size_t i = 0; i < gdodcd::kSkillsetCount; ++i) {
+        const auto id = static_cast<gdodcd::SkillsetId>(i);
+        if (id == gdodcd::SkillsetId::Overall ||
+            id == gdodcd::SkillsetId::Memory ||
+            gdodcd::isGamemodeSkillset(id)) {
+            continue;
+        }
         if (hasValid) {
             orderedSkills.push_back(optResult->gdodcd.skillsetScores[i]);
         } else {
