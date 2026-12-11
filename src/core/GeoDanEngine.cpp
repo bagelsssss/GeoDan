@@ -235,7 +235,7 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
         }
     }
 
-    // Stage 2: Route Selection (Memory calculation disabled per user spec)
+    // Stage 2: Route Selection (memory analysis runs; the Memory skillset is zeroed in GDodc'd)
     updateProgress(levelId, AnalysisProgress{
         .active = true,
         .stage = 2,
@@ -277,6 +277,16 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
         .liveViewport = lastSnap
     });
     result.dan = dan::DanAnalyzer::analyze(result.hitboarder, result.memory);
+
+    // A run that needed the trigger-bypass fallback has teleported segments with no inputs.
+    // Those segments would otherwise show up as a flat, falsely confident rating, so suppress it.
+    if (result.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers) {
+        result.hitboarder.statusMessage =
+            "Not rated: part of this level could not be simulated and was estimated (low confidence).";
+        result.dan = dan::DanResult{};
+        result.dan.isValid = false;
+        result.dan.statusMessage = result.hitboarder.statusMessage;
+    }
 
     const auto endClock = std::chrono::steady_clock::now();
     const double elapsedSec = std::chrono::duration<double>(endClock - startClock).count();
