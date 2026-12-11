@@ -1125,6 +1125,7 @@ void PhysicsEngine::solveLevel(
             .reachesEnd = (completed[i].state.x >= targetEndX),
             .collectsCoin = completed[i].collectedCoin,
             .isLikelySecretWay = false,
+            .usedTriggerBypass = completed[i].usedTriggerBypass,
             .totalStrain = completed[i].strain,
             .peakCps = 0.0,
             .averageCps = 0.0,
