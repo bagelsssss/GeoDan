@@ -15,6 +15,7 @@ public:
 private:
     static LengthTag classifyLength(double durationSec) noexcept;
     static double powerMean(const std::vector<double>& values, double p) noexcept;
+    static double aggregateSkillsetGraph(const std::vector<double>& graph) noexcept;
     static void computeStyleSkillsets(
         const hitboarder::HitboarderSummary& summary,
         const memory::MemoryReport& memoryReport,

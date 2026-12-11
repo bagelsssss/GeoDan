@@ -283,4 +283,22 @@ struct HitboarderSummary {
     std::vector<CandidatePath> candidatePaths;
 };
 
+
+struct LiveSimulationSnapshot {
+    uint32_t stageIndex = 1; // 1=Physics, 2=Memory, 3=GDodcd, 4=Dan
+    std::string stageLabel = "Stage 1/4: Hitboarder 240 TPS";
+    double currentX = 0.0;
+    double targetEndX = 300.0;
+    uint32_t currentTick = 0;
+    uint32_t activeBranchCount = 0;
+    uint32_t clickCount = 0;
+
+    PlayerState leadPlayer{};
+    std::vector<PlayerState> ghostBranches;
+    std::vector<PlayerState> trail;
+    std::vector<BorderBox> visibleBorders;
+    std::vector<PortalObject> visiblePortals;
+    std::vector<InteractiveObject> visibleInteractives;
+};
+
 } // namespace geodan::hitboarder

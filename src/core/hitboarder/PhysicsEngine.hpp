@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HitboarderTypes.hpp"
+#include <functional>
 #include <span>
 
 namespace geodan::hitboarder {
@@ -10,6 +11,7 @@ struct SimulationParams {
     double ceilingY = 300.0;
     uint32_t beamWidth = 64;
     uint32_t decisionStepTicks = 6; // 25ms action step at 240 TPS
+    std::function<void(const LiveSimulationSnapshot&)> progressCallback = nullptr;
 };
 
 class PhysicsEngine {

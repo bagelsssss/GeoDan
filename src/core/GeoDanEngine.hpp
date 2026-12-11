@@ -1,6 +1,5 @@
 #pragma once
 
-#include "audio/AudioAnalyzer.hpp"
 #include "hitboarder/HitboarderAnalyzer.hpp"
 #include "memory/MemoryAnalyzer.hpp"
 #include "gdodcd/GDodcdAnalyzer.hpp"
@@ -13,15 +12,25 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace geodan {
 
-inline constexpr uint32_t kAlgorithmVersion = 6;
+inline constexpr uint32_t kAlgorithmVersion = 4;
 
 struct AnalysisRequestOptions {
-    std::string audioFilePath;
-    uint32_t beamWidth = 96;
     bool forceRecompute = false;
+    uint32_t beamWidth = 256;
+    std::string audioFilePath;
+};
+
+struct AnalysisProgress {
+    bool active = false;
+    int stage = 0;          // 1..4
+    float fraction = 0.f;   // 0.0..1.0
+    std::string statusText;
+    std::vector<float> previewCurve;
+    std::optional<hitboarder::LiveSimulationSnapshot> liveViewport;
 };
 
 struct LevelAnalysisResult {
@@ -82,17 +91,24 @@ public:
         uint64_t objectHash
     ) const;
 
+    [[nodiscard]] AnalysisProgress getProgress(int64_t levelId) const;
+
     void clearCache();
 
 private:
     GeoDanEngine() = default;
     static uint64_t hashString(std::string_view sv) noexcept;
+    void updateProgress(int64_t levelId, AnalysisProgress prog);
+    void clearProgress(int64_t levelId);
     void loadFromDiskLocked();
     void saveToDiskLocked() const;
 
     mutable std::mutex m_cacheMutex;
     std::unordered_map<CacheKey, LevelAnalysisResult, CacheKeyHash> m_cache;
     std::filesystem::path m_persistencePath;
+
+    mutable std::mutex m_progressMutex;
+    std::unordered_map<int64_t, AnalysisProgress> m_progressMap;
 };
 
 } // namespace geodan

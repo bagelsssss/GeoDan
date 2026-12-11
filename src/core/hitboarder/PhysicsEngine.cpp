@@ -1,6 +1,7 @@
 #include "PhysicsEngine.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <sstream>
 #include <vector>
@@ -255,6 +256,86 @@ double findSafeCorridorY(
         }
     }
     return bestY;
+}
+
+
+void emitLiveSnapshot(
+    const HitboarderSummary& summary,
+    const std::vector<BeamBranch>& beam,
+    const BeamBranch& fallbackBranch,
+    double targetEndX,
+    uint32_t currentTick,
+    const std::function<void(const LiveSimulationSnapshot&)>& cb
+) {
+    if (!cb) return;
+
+    const BeamBranch* lead = &fallbackBranch;
+    if (!beam.empty()) {
+        lead = &beam.front();
+        for (const auto& b : beam) {
+            if (b.state.x > lead->state.x + 15.0 ||
+                (std::abs(b.state.x - lead->state.x) <= 15.0 && b.strain < lead->strain)) {
+                lead = &b;
+            }
+        }
+    }
+
+    LiveSimulationSnapshot snap;
+    snap.stageIndex = 1;
+    snap.stageLabel = "Stage 1/4: Simulating 240 TPS physics...";
+    snap.currentX = lead->state.x;
+    snap.targetEndX = targetEndX;
+    snap.currentTick = currentTick;
+    snap.activeBranchCount = static_cast<uint32_t>(beam.size());
+    snap.clickCount = lead->clickCount;
+    snap.leadPlayer = lead->state;
+
+    if (!lead->timeline.empty()) {
+        const size_t startIdx = (lead->timeline.size() > 90) ? (lead->timeline.size() - 90) : 0;
+        snap.trail.assign(lead->timeline.begin() + startIdx, lead->timeline.end());
+    }
+    snap.trail.push_back(lead->state);
+
+    const size_t maxGhosts = std::min<size_t>(16, beam.size());
+    snap.ghostBranches.reserve(maxGhosts);
+    for (size_t i = 0; i < maxGhosts; ++i) {
+        snap.ghostBranches.push_back(beam[i].state);
+    }
+
+    const double viewMinX = lead->state.x - 105.0;
+    const double viewMaxX = lead->state.x + 335.0;
+
+    auto bBegin = std::lower_bound(
+        summary.borders.begin(), summary.borders.end(), viewMinX,
+        [](const BorderBox& b, double x) { return b.bounds.maxX < x; }
+    );
+    auto bEnd = std::upper_bound(
+        bBegin, summary.borders.end(), viewMaxX,
+        [](double x, const BorderBox& b) { return x < b.bounds.minX; }
+    );
+    snap.visibleBorders.assign(bBegin, bEnd);
+
+    auto pBegin = std::lower_bound(
+        summary.portals.begin(), summary.portals.end(), viewMinX,
+        [](const PortalObject& p, double x) { return p.bounds.maxX < x; }
+    );
+    auto pEnd = std::upper_bound(
+        pBegin, summary.portals.end(), viewMaxX,
+        [](double x, const PortalObject& p) { return x < p.bounds.minX; }
+    );
+    snap.visiblePortals.assign(pBegin, pEnd);
+
+    auto iBegin = std::lower_bound(
+        summary.interactives.begin(), summary.interactives.end(), viewMinX,
+        [](const InteractiveObject& o, double x) { return o.bounds.maxX < x; }
+    );
+    auto iEnd = std::upper_bound(
+        iBegin, summary.interactives.end(), viewMaxX,
+        [](double x, const InteractiveObject& o) { return x < o.bounds.minX; }
+    );
+    snap.visibleInteractives.assign(iBegin, iEnd);
+
+    cb(snap);
 }
 
 } // namespace
@@ -718,7 +799,17 @@ void PhysicsEngine::solveLevel(
     uint32_t triggerBypassesUsed = 0;
 
     uint32_t tick = 0;
+    auto lastPreviewEmit = std::chrono::steady_clock::now() - std::chrono::milliseconds(50);
+    emitLiveSnapshot(summary, beam, furthestBranch, targetEndX, 0, params.progressCallback);
+
     while (tick < maxTicks && !beam.empty()) {
+        if (params.progressCallback) {
+            const auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPreviewEmit).count() >= 28) {
+                lastPreviewEmit = now;
+                emitLiveSnapshot(summary, beam, furthestBranch, targetEndX, tick, params.progressCallback);
+            }
+        }
         // Adaptive step: finer 2-tick (120Hz) control for tight Wave/Ship/3x-4x corridors
         bool needsFineStep = false;
         for (const auto& b : beam) {

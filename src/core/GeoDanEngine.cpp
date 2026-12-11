@@ -1,6 +1,8 @@
 #include "GeoDanEngine.hpp"
+#include "audio/AudioAnalyzer.hpp"
 
-#include <algorithm>
+#include <chrono>
+#include <fmt/format.h>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -19,6 +21,25 @@ uint64_t GeoDanEngine::hashString(std::string_view sv) noexcept {
         hash *= 1099511628211ULL;
     }
     return hash;
+}
+
+void GeoDanEngine::updateProgress(int64_t levelId, AnalysisProgress prog) {
+    std::lock_guard lock(m_progressMutex);
+    m_progressMap[levelId] = std::move(prog);
+}
+
+void GeoDanEngine::clearProgress(int64_t levelId) {
+    std::lock_guard lock(m_progressMutex);
+    m_progressMap.erase(levelId);
+}
+
+AnalysisProgress GeoDanEngine::getProgress(int64_t levelId) const {
+    std::lock_guard lock(m_progressMutex);
+    auto it = m_progressMap.find(levelId);
+    if (it != m_progressMap.end()) {
+        return it->second;
+    }
+    return AnalysisProgress{};
 }
 
 void GeoDanEngine::setPersistencePath(const std::filesystem::path& filePath) {
@@ -74,9 +95,11 @@ void GeoDanEngine::loadFromDiskLocked() {
         if (ss >> skillCount && skillCount == gdodcd::kSkillsetCount) {
             for (size_t i = 0; i < skillCount; ++i) {
                 double sc = 0.0;
-                if (ss >> sc) {
+                double activeSec = 0.0;
+                if (ss >> sc >> activeSec) {
                     res.gdodcd.skillsetScores[i].id = static_cast<gdodcd::SkillsetId>(i);
                     res.gdodcd.skillsetScores[i].score = sc;
+                    res.gdodcd.skillsetScores[i].activeTimeSec = activeSec;
                 }
             }
         }
@@ -93,6 +116,11 @@ void GeoDanEngine::loadFromDiskLocked() {
                     res.gdodcd.slices.push_back(ds);
                 }
             }
+        }
+
+        double durSec = 0.0;
+        if (ss >> durSec) {
+            res.gdodcd.analysisDurationSec = durSec;
         }
 
         m_cache[CacheKey{lvlId, objHash, algoVer}] = std::move(res);
@@ -122,14 +150,15 @@ void GeoDanEngine::saveToDiskLocked() const {
             << gdodcd::kSkillsetCount;
 
         for (size_t i = 0; i < gdodcd::kSkillsetCount; ++i) {
-            out << ' ' << res.gdodcd.skillsetScores[i].score;
+            out << ' ' << res.gdodcd.skillsetScores[i].score
+                << ' ' << res.gdodcd.skillsetScores[i].activeTimeSec;
         }
 
         out << ' ' << res.gdodcd.slices.size();
         for (const auto& sl : res.gdodcd.slices) {
             out << ' ' << sl.sliceDemand;
         }
-        out << '\n';
+        out << ' ' << res.gdodcd.analysisDurationSec << '\n';
     }
 }
 
@@ -165,39 +194,98 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
         }
     }
 
-    hitboarder::SimulationParams simParams{};
-    simParams.beamWidth = std::clamp<uint32_t>(reqOptions.beamWidth, 32, 256);
+    const auto startClock = std::chrono::steady_clock::now();
 
     LevelAnalysisResult result;
     result.levelId = levelId;
     result.objectHash = objHash;
     result.algorithmVersion = kAlgorithmVersion;
 
+    // Stage 1: Hitboarder 240 TPS Simulation & Frame-Window Probing
+    updateProgress(levelId, AnalysisProgress{
+        .active = true,
+        .stage = 1,
+        .fraction = 0.22f,
+        .statusText = "Stage 1/4: Simulating 240 TPS physics...",
+        .previewCurve = {0.15f, 0.28f, 0.22f, 0.35f}
+    });
+    hitboarder::SimulationParams simParams{};
+    if (reqOptions.beamWidth > 0) {
+        simParams.beamWidth = reqOptions.beamWidth;
+    }
+    std::optional<hitboarder::LiveSimulationSnapshot> lastSnap;
+    simParams.progressCallback = [this, levelId, &lastSnap](const hitboarder::LiveSimulationSnapshot& snap) {
+        lastSnap = snap;
+        const float ratio = static_cast<float>(std::clamp(snap.currentX / std::max(1.0, snap.targetEndX), 0.0, 1.0));
+        updateProgress(levelId, AnalysisProgress{
+            .active = true,
+            .stage = 1,
+            .fraction = 0.08f + 0.44f * ratio,
+            .statusText = fmt::format("Stage 1/4: 240 TPS ({:.0f}%) | Beams: {}", ratio * 100.f, snap.activeBranchCount),
+            .previewCurve = {},
+            .liveViewport = snap
+        });
+    };
     result.hitboarder = hitboarder::HitboarderAnalyzer::analyze(rawLevelString, levelId, levelName, simParams);
+
+    // Build preview curve from surviving path timeline elevation/activity
+    std::vector<float> pathPreview;
+    if (!result.hitboarder.candidatePaths.empty()) {
+        const auto& tl = result.hitboarder.candidatePaths.front().timeline;
+        const size_t step = std::max<size_t>(1, tl.size() / 24);
+        for (size_t i = 0; i < tl.size(); i += step) {
+            pathPreview.push_back(static_cast<float>(std::clamp(tl[i].y / 300.0, 0.08, 0.95)));
+        }
+    }
+
+    // Stage 2: Route Selection (Memory calculation disabled per user spec)
+    updateProgress(levelId, AnalysisProgress{
+        .active = true,
+        .stage = 2,
+        .fraction = 0.52f,
+        .statusText = "Stage 2/4: Selecting intended path...",
+        .previewCurve = pathPreview,
+        .liveViewport = lastSnap
+    });
     result.memory = memory::MemoryAnalyzer::analyze(result.hitboarder);
 
-    // Stage 7: Extract song beats if audio file path was supplied
-    gdodcd::GDodcdOptions gdOptions{};
-    if (!reqOptions.audioFilePath.empty() && result.memory.isValid) {
+    // Stage 3: Audio Beat Extraction + Per-Skillset Graphs & Averaged GDodc'd!
+    updateProgress(levelId, AnalysisProgress{
+        .active = true,
+        .stage = 3,
+        .fraction = 0.78f,
+        .statusText = "Stage 3/4: Scoring skillset graphs & beats...",
+        .previewCurve = pathPreview,
+        .liveViewport = lastSnap
+    });
+
+    gdodcd::GDodcdOptions gdOptions;
+    if (!reqOptions.audioFilePath.empty()) {
         gdOptions.audioBeatTimestampsSec = audio::AudioAnalyzer::extractBeatTimestamps(
             reqOptions.audioFilePath,
             result.hitboarder.metadata.songOffsetSec,
-            result.hitboarder.metadata.estimatedDurationSec + 5.0
+            std::max(60.0, result.hitboarder.metadata.estimatedDurationSec + 10.0)
         );
     }
 
     result.gdodcd = gdodcd::GDodcdAnalyzer::analyze(result.hitboarder, result.memory, gdOptions);
+
+    // Stage 4: Dan Tier Calculation
+    updateProgress(levelId, AnalysisProgress{
+        .active = true,
+        .stage = 4,
+        .fraction = 0.94f,
+        .statusText = "Stage 4/4: Calculating Dan tier...",
+        .previewCurve = pathPreview,
+        .liveViewport = lastSnap
+    });
     result.dan = dan::DanAnalyzer::analyze(result.hitboarder, result.memory);
 
-    // A run that needed the trigger-bypass fallback has teleported segments with no inputs.
-    // Those segments would otherwise show up as a flat, falsely confident rating, so suppress it.
-    if (result.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers) {
-        result.hitboarder.statusMessage =
-            "Not rated: part of this level could not be simulated and was estimated (low confidence).";
-        result.dan = dan::DanResult{};
-        result.dan.isValid = false;
-        result.dan.statusMessage = result.hitboarder.statusMessage;
-    }
+    const auto endClock = std::chrono::steady_clock::now();
+    const double elapsedSec = std::chrono::duration<double>(endClock - startClock).count();
+    result.gdodcd.analysisDurationSec = elapsedSec;
+
+    clearProgress(levelId);
 
     {
         std::lock_guard lock(m_cacheMutex);
@@ -224,6 +312,14 @@ void GeoDanEngine::analyzeAsync(
             return;
         }
     }
+
+    updateProgress(levelId, AnalysisProgress{
+        .active = true,
+        .stage = 1,
+        .fraction = 0.08f,
+        .statusText = "Stage 1/4: Decompressing & parsing objects...",
+        .previewCurve = {0.10f, 0.18f}
+    });
 
     std::thread([this,
                  data = std::move(rawLevelString),

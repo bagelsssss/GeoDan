@@ -43,6 +43,23 @@ enum class SkillsetId : uint8_t {
 
 inline constexpr size_t kSkillsetCount = static_cast<size_t>(SkillsetId::Count);
 
+inline constexpr bool isGamemodeSkillset(SkillsetId id) noexcept {
+    switch (id) {
+        case SkillsetId::Cube:
+        case SkillsetId::Ship:
+        case SkillsetId::Ball:
+        case SkillsetId::UFO:
+        case SkillsetId::Wave:
+        case SkillsetId::Robot:
+        case SkillsetId::Spider:
+        case SkillsetId::OldSwing:
+        case SkillsetId::NewSwing:
+            return true;
+        default:
+            return false;
+    }
+}
+
 inline constexpr std::string_view skillsetName(SkillsetId id) noexcept {
     switch (id) {
         case SkillsetId::Overall:      return "Overall";
@@ -56,7 +73,7 @@ inline constexpr std::string_view skillsetName(SkillsetId id) noexcept {
         case SkillsetId::Learny:       return "Learny";
         case SkillsetId::Memory:       return "Memory";
         case SkillsetId::HighCPS:      return "High CPS";
-        case SkillsetId::Gimmicky:     return "Gimmicky";
+        case SkillsetId::Gimmicky:     return "Gimmick";
         case SkillsetId::Flow:         return "Flow";
         case SkillsetId::SlowPaced:    return "Slow-Paced";
         case SkillsetId::Bossfight:    return "Bossfight";
@@ -102,6 +119,7 @@ struct SkillsetBar {
     SkillsetId id = SkillsetId::Overall;
     double score = 0.0;
     double activeTimeSec = 0.0;
+    std::vector<double> sliceGraph; // Per-slice difficulty curve for this skillset/gamemode
 };
 
 struct DemandSlice {
@@ -114,6 +132,15 @@ struct DemandSlice {
     double speedDemand = 0.0;
     double flowDemand = 0.0;
     double memoryDemand = 0.0;
+    double slowPacedDemand = 0.0;
+    double clicksyncDemand = 0.0;
+    double circlesDemand = 0.0;
+    double gimmickDemand = 0.0;
+    double bossfightDemand = 0.0;
+    double unbalancedDemand = 0.0;
+    double chokepointDemand = 0.0;
+    double nerveDemand = 0.0;
+    double learnyDemand = 0.0;
     hitboarder::Gamemode dominantMode = hitboarder::Gamemode::Cube;
     bool hasDual = false;
 };
@@ -127,6 +154,7 @@ struct GDodcdProfile {
     std::string statusMessage;
 
     double overallDemand = 0.0;
+    double analysisDurationSec = 0.0;
 
     SkillsetId mainSkillset = SkillsetId::Overall;
     bool hasSecondarySkillset = false;
