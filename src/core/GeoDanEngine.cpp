@@ -1,5 +1,6 @@
 #include "GeoDanEngine.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -42,22 +43,34 @@ void GeoDanEngine::loadFromDiskLocked() {
         int64_t lvlId = 0;
         uint64_t objHash = 0;
         uint32_t algoVer = 0;
+        int isValidFlag = 1;
         double danScore = 1.0;
         double overallDemand = 0.0;
         uint32_t mainSkillRaw = 0;
         uint32_t lengthRaw = 0;
 
-        if (!(ss >> lvlId >> objHash >> algoVer >> danScore >> overallDemand >> mainSkillRaw >> lengthRaw)) {
+        if (!(ss >> lvlId >> objHash >> algoVer >> isValidFlag >> danScore >> overallDemand >> mainSkillRaw >> lengthRaw)) {
             continue;
         }
         if (algoVer != kAlgorithmVersion) {
-            continue; // Automatically ignore stale algorithm versions
+            continue;
         }
 
         LevelAnalysisResult res;
         res.levelId = lvlId;
         res.objectHash = objHash;
         res.algorithmVersion = algoVer;
+
+        if (isValidFlag == 0) {
+            res.hitboarder.status = hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers;
+            res.hitboarder.statusMessage =
+                "Not rated: part of this level could not be simulated and was estimated (low confidence).";
+            res.dan.isValid = false;
+            res.dan.statusMessage = res.hitboarder.statusMessage;
+            res.gdodcd.isValid = false;
+            m_cache[CacheKey{lvlId, objHash, algoVer}] = std::move(res);
+            continue;
+        }
 
         res.dan.isValid = true;
         dan::DanAnalyzer::mapScoreToBadge(danScore, res.dan);
@@ -66,14 +79,9 @@ void GeoDanEngine::loadFromDiskLocked() {
         res.gdodcd.overallDemand = overallDemand;
         if (mainSkillRaw < gdodcd::kSkillsetCount) {
             res.gdodcd.mainSkillset = static_cast<gdodcd::SkillsetId>(mainSkillRaw);
-            res.gdodcd.skillsetScores[mainSkillRaw].id = res.gdodcd.mainSkillset;
-            res.gdodcd.skillsetScores[mainSkillRaw].score = overallDemand;
         }
-        res.gdodcd.skillsetScores[0].id = gdodcd::SkillsetId::Overall;
-        res.gdodcd.skillsetScores[0].score = overallDemand;
         res.gdodcd.lengthTag = static_cast<gdodcd::LengthTag>(lengthRaw);
 
-        // Read per-skillset scores & slice demands if present on the rest of the line
         size_t skillCount = 0;
         if (ss >> skillCount && skillCount == gdodcd::kSkillsetCount) {
             for (size_t i = 0; i < skillCount; ++i) {
@@ -114,11 +122,16 @@ void GeoDanEngine::saveToDiskLocked() const {
 
     out << "# GeoDan Persistent Cache v" << kAlgorithmVersion << "\n";
     for (const auto& [key, res] : m_cache) {
-        if (!res.dan.isValid || !res.gdodcd.isValid) continue;
+        const bool isRated = res.dan.isValid && res.gdodcd.isValid;
+        const bool isUnratedLowConf =
+            !res.dan.isValid &&
+            res.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers;
+        if (!isRated && !isUnratedLowConf) continue;
 
         out << key.levelId << ' '
             << key.objectHash << ' '
             << key.algorithmVersion << ' '
+            << (isRated ? 1 : 0) << ' '
             << res.dan.danScore << ' '
             << res.gdodcd.overallDemand << ' '
             << static_cast<uint32_t>(res.gdodcd.mainSkillset) << ' '
@@ -160,24 +173,48 @@ LevelAnalysisResult GeoDanEngine::evaluateSync(
     std::string_view rawLevelString,
     int64_t levelId,
     std::string_view levelName,
-    bool forceRecompute
+    const AnalysisRequestOptions& reqOptions
 ) {
     const uint64_t objHash = hashString(rawLevelString);
-    if (!forceRecompute) {
+    if (!reqOptions.forceRecompute) {
         if (auto cached = getCached(levelId, objHash)) {
             return *cached;
         }
     }
+
+    hitboarder::SimulationParams simParams{};
+    simParams.beamWidth = std::clamp<uint32_t>(reqOptions.beamWidth, 32, 256);
 
     LevelAnalysisResult result;
     result.levelId = levelId;
     result.objectHash = objHash;
     result.algorithmVersion = kAlgorithmVersion;
 
-    result.hitboarder = hitboarder::HitboarderAnalyzer::analyze(rawLevelString, levelId, levelName);
+    result.hitboarder = hitboarder::HitboarderAnalyzer::analyze(rawLevelString, levelId, levelName, simParams);
     result.memory = memory::MemoryAnalyzer::analyze(result.hitboarder);
-    result.gdodcd = gdodcd::GDodcdAnalyzer::analyze(result.hitboarder, result.memory);
+
+    // Stage 7: Extract song beats if audio file path was supplied
+    gdodcd::GDodcdOptions gdOptions{};
+    if (!reqOptions.audioFilePath.empty() && result.memory.isValid) {
+        gdOptions.audioBeatTimestampsSec = audio::AudioAnalyzer::extractBeatTimestamps(
+            reqOptions.audioFilePath,
+            result.hitboarder.metadata.songOffsetSec,
+            result.hitboarder.metadata.estimatedDurationSec + 5.0
+        );
+    }
+
+    result.gdodcd = gdodcd::GDodcdAnalyzer::analyze(result.hitboarder, result.memory, gdOptions);
     result.dan = dan::DanAnalyzer::analyze(result.hitboarder, result.memory);
+
+    // A run that needed the trigger-bypass fallback has teleported segments with no inputs.
+    // Those segments would otherwise show up as a flat, falsely confident rating, so suppress it.
+    if (result.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers) {
+        result.hitboarder.statusMessage =
+            "Not rated: part of this level could not be simulated and was estimated (low confidence).";
+        result.dan = dan::DanResult{};
+        result.dan.isValid = false;
+        result.dan.statusMessage = result.hitboarder.statusMessage;
+    }
 
     {
         std::lock_guard lock(m_cacheMutex);
@@ -193,10 +230,10 @@ void GeoDanEngine::analyzeAsync(
     int64_t levelId,
     std::string levelName,
     std::function<void(LevelAnalysisResult)> onComplete,
-    bool forceRecompute
+    AnalysisRequestOptions reqOptions
 ) {
     const uint64_t objHash = hashString(rawLevelString);
-    if (!forceRecompute) {
+    if (!reqOptions.forceRecompute) {
         if (auto cached = getCached(levelId, objHash)) {
             if (onComplete) {
                 onComplete(*cached);
@@ -210,8 +247,8 @@ void GeoDanEngine::analyzeAsync(
                  levelId,
                  name = std::move(levelName),
                  cb = std::move(onComplete),
-                 forceRecompute]() {
-        LevelAnalysisResult res = evaluateSync(data, levelId, name, forceRecompute);
+                 opts = std::move(reqOptions)]() {
+        LevelAnalysisResult res = evaluateSync(data, levelId, name, opts);
         if (cb) {
             cb(std::move(res));
         }

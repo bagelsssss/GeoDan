@@ -24,11 +24,11 @@ enum class Gamemode : uint8_t {
 };
 
 enum class SpeedTier : uint8_t {
-    Slow0_5x = 0,   // ~251.16 u/s
-    Normal1x,       // ~311.58 u/s
-    Fast2x,         // ~387.42 u/s
-    Faster3x,       // ~468.00 u/s
-    Fastest4x       // ~576.00 u/s
+    Slow0_5x = 0,
+    Normal1x,
+    Fast2x,
+    Faster3x,
+    Fastest4x
 };
 
 inline constexpr double speedUnitsPerSec(SpeedTier speed) noexcept {
@@ -54,11 +54,12 @@ inline constexpr double speedMultiplier(SpeedTier speed) noexcept {
 }
 
 enum class BorderKind : uint8_t {
-    RedLethal = 0,
-    BlueSolid,
-    BlueHBlockSolid,
-    BluePassablePlatform,
-    BlueSlope
+    RedLethal = 0,          // Spikes, saws, lethal slopes/monsters
+    BlueSolid,              // Standard solid blocks/platforms
+    BlueHBlockSolid,        // Solid marked with H-block (allows head bumps in Cube/Robot)
+    BlueDBlockSolid,        // Solid marked with D-block (allows Wave sliding)
+    BluePassablePlatform,   // One-way top platform (slab/bridge)
+    BlueSlope               // 45-deg / 26.5-deg ramp
 };
 
 enum class PortalKind : uint8_t {
@@ -85,7 +86,11 @@ enum class PortalKind : uint8_t {
     MirrorOn,
     MirrorOff,
     TeleportIn,
-    TeleportOut
+    TeleportOut,
+    DirectionReverse,
+    DirectionUp,
+    DirectionDown,
+    DirectionRight,
 };
 
 enum class InteractiveKind : uint8_t {
@@ -107,6 +112,9 @@ enum class InteractiveKind : uint8_t {
     HBlockModifier,
     JBlockModifier,
     DBlockModifier,
+    SBlockModifier,
+    MoveTrigger,
+    ToggleTrigger,
     Trigger
 };
 
@@ -135,8 +143,8 @@ struct BorderBox {
     double rotationDeg = 0.0;
     int32_t groupId = 0;
     bool isInvisibleOrAlphaZero = false;
-    bool isReachable = false;
-    double minPlayerClearance = 1e9;
+    bool isReachable = false;           // Populated in Step 3 reachability pass
+    double minPlayerClearance = 1e9;    // Closest distance to simulated player hitbox
 };
 
 struct PortalObject {
@@ -144,7 +152,7 @@ struct PortalObject {
     int32_t objectId = 0;
     PortalKind kind = PortalKind::None;
     AABB bounds{};
-    int32_t linkId = 0;
+    int32_t linkId = 0;                 // Used for paired teleport portals
 };
 
 struct InteractiveObject {
@@ -155,19 +163,23 @@ struct InteractiveObject {
     int32_t targetGroupId = 0;
     int32_t triggerDurationMs = 0;
     double triggerAlpha = 1.0;
+    double moveDx = 0.0;
+    double moveDy = 0.0;
+    bool toggleActivate = true;
 };
 
 struct LevelMetadata {
     int64_t levelId = 0;
     uint64_t objectHash = 0;
     std::string levelName;
-    bool isPlatformer = false;
-    bool startsTwoPlayer = false;
+    bool isPlatformer = false;          // kA22 / platformer mode flag
+    bool startsTwoPlayer = false;       // kA10 / 2P mode flag
     Gamemode startingGamemode = Gamemode::Cube;
     SpeedTier startingSpeed = SpeedTier::Normal1x;
     bool startsMini = false;
     bool startsFlippedGravity = false;
     bool startsDual = false;
+    double songOffsetSec = 0.0;
     double maxObjectX = 0.0;
     double estimatedDurationSec = 0.0;
     uint32_t totalObjectCount = 0;
@@ -191,14 +203,47 @@ struct PlayerState {
     bool isHolding = false;
     bool clickedThisTick = false;
 
+    // Secondary Dual icon kinematics (Stage 8)
+    double dualY = 90.0;
+    double dualVy = 0.0;
+    bool dualGravityFlipped = true;
+    bool dualIsGrounded = false;
+    int8_t verticalTravelDir = 0;
+
     [[nodiscard]] AABB outerHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 3.0 : 5.0;
+            return AABB{x - half, y - half, x + half, y + half};
+        }
         const double half = isMini ? 9.0 : 15.0;
         return AABB{x - half, y - half, x + half, y + half};
     }
 
     [[nodiscard]] AABB innerSolidHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 1.8 : 3.0;
+            return AABB{x - half, y - half, x + half, y + half};
+        }
         const double half = isMini ? 2.7 : 4.5;
         return AABB{x - half, y - half, x + half, y + half};
+    }
+
+    [[nodiscard]] AABB dualOuterHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 3.0 : 5.0;
+            return AABB{x - half, dualY - half, x + half, dualY + half};
+        }
+        const double half = isMini ? 9.0 : 15.0;
+        return AABB{x - half, dualY - half, x + half, dualY + half};
+    }
+
+    [[nodiscard]] AABB dualInnerHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 1.8 : 3.0;
+            return AABB{x - half, dualY - half, x + half, dualY + half};
+        }
+        const double half = isMini ? 2.7 : 4.5;
+        return AABB{x - half, dualY - half, x + half, dualY + half};
     }
 };
 
@@ -211,9 +256,9 @@ struct InputWindow {
     bool isHoldAction = false;
     bool isOrbOrPad = false;
     uint32_t validTickSpan = 1;
-    double windowDurationMs = 4.167;
+    double windowDurationMs = 0.0;      // Tightness of valid input window
     double rollingCps = 0.0;
-    double nearestHazardDist = 1e9;
+    double nearestHazardDist = 1e9;     // Distance to closest reachable Red/fatal border
 };
 
 struct CandidatePath {
@@ -221,6 +266,7 @@ struct CandidatePath {
     bool reachesEnd = false;
     bool collectsCoin = false;
     bool isLikelySecretWay = false;
+    bool usedTriggerBypass = false;
     double totalStrain = 0.0;
     double peakCps = 0.0;
     double averageCps = 0.0;

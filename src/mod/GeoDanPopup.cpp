@@ -1,4 +1,5 @@
 #include "GeoDanPopup.hpp"
+#include "DanButtonHelper.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -36,19 +37,15 @@ bool GeoDanPopup::init(GJGameLevel* level) {
     m_level = level;
     auto winSize = m_mainLayer->getContentSize();
 
-    // Hide default centered title because our custom layout puts the level name
-    // inside the left pane and "Main skillset: ..." inside the right pane.
     if (m_title) {
         m_title->setVisible(false);
     }
 
-    // Center vertical divider splitting Left Pane (x: 0..205) and Right Pane (x: 205..460)
     const float splitX = 205.f;
     auto divider = CCLayerColor::create({255, 255, 255, 65}, 1.5f, winSize.height - 24.f);
     divider->setPosition({splitX, 12.f});
     m_mainLayer->addChild(divider, 5);
 
-    // Info "(i)" button at top-right of the left pane
     auto infoMenu = CCMenu::create();
     infoMenu->setPosition({splitX - 18.f, winSize.height - 20.f});
     auto infoSprite = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
@@ -71,7 +68,6 @@ bool GeoDanPopup::init(GJGameLevel* level) {
     m_rightContent->setPosition({splitX, 0.f});
     m_mainLayer->addChild(m_rightContent, 4);
 
-    // Check if this level already has a cached analysis result
     std::optional<LevelAnalysisResult> cachedResult;
     if (m_level) {
         std::string raw = extractDecompressedLevelString(m_level);
@@ -96,21 +92,12 @@ bool GeoDanPopup::init(GJGameLevel* level) {
 void GeoDanPopup::update(float dt) {
     Popup::update(dt);
 
-    // Clamp horizontal scroll bounds so you cannot scroll infinitely past the skillset columns
     if (m_skillScroll && m_scrollThumb && m_skillScroll->m_contentLayer) {
         const float viewW = m_skillScroll->getContentWidth();
         const float contentW = m_skillScroll->m_contentLayer->getContentWidth();
-        const float maxScroll = std::max(0.f, contentW - viewW);
-
-        float posX = m_skillScroll->m_contentLayer->getPositionX();
-        const float clampedPosX = std::clamp(posX, -maxScroll, 0.f);
-        if (posX != clampedPosX) {
-            m_skillScroll->m_contentLayer->setPositionX(clampedPosX);
-        }
-
-        const float progress = (maxScroll > 0.f)
-            ? std::clamp(-clampedPosX / maxScroll, 0.f, 1.f)
-            : 0.f;
+        const float maxScroll = std::max(1.f, contentW - viewW);
+        const float curX = -m_skillScroll->m_contentLayer->getPositionX();
+        const float progress = std::clamp(curX / maxScroll, 0.f, 1.f);
 
         const float trackW = 224.f;
         const float thumbW = m_scrollThumb->getContentWidth();
@@ -146,8 +133,8 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
         : std::string("01_1_mm.png"_spr);
 
     auto badgeSprite = CCSprite::create(spriteFile.c_str());
-    if (!badgeSprite || !badgeSprite->getTexture() || badgeSprite->getContentWidth() <= 4.f) {
-        badgeSprite = CCSprite::create("dan_icon.png"_spr);
+    if (!badgeSprite) {
+        badgeSprite = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
     }
     if (badgeSprite) {
         const float targetW = 78.f;
@@ -191,9 +178,12 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     m_leftContent->addChild(gdodcdWatermark);
 
     if (hasValid) {
-        std::string ctx = fmt::format("Length: {}", gdodcd::lengthTagName(optResult->gdodcd.lengthTag));
+        std::string ctx = std::string(gdodcd::lengthTagName(optResult->gdodcd.lengthTag));
+        for (size_t i = 0; i < std::min<size_t>(2, optResult->gdodcd.styleTags.size()); ++i) {
+            ctx += fmt::format(" | {}", gdodcd::styleTagName(optResult->gdodcd.styleTags[i]));
+        }
         auto ctxLbl = CCLabelBMFont::create(ctx.c_str(), "chatFont.fnt");
-        ctxLbl->limitLabelWidth(leftW - 24.f, 0.68f, 0.35f);
+        ctxLbl->limitLabelWidth(leftW - 24.f, 0.65f, 0.35f);
         ctxLbl->setColor({170, 225, 255});
         ctxLbl->setPosition({leftW * 0.5f, 76.f});
         m_leftContent->addChild(ctxLbl);
@@ -245,8 +235,8 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     m_rightContent->addChild(mainSkillLbl);
 
     std::vector<gdodcd::SkillsetBar> orderedSkills;
-    orderedSkills.reserve(gdodcd::kSkillsetCount);
-    for (size_t i = 0; i < gdodcd::kSkillsetCount; ++i) {
+    orderedSkills.reserve(gdodcd::kSkillsetCount - 1);
+    for (size_t i = 1; i < gdodcd::kSkillsetCount; ++i) {
         if (hasValid) {
             orderedSkills.push_back(optResult->gdodcd.skillsetScores[i]);
         } else {
@@ -405,6 +395,7 @@ void GeoDanPopup::onAnalyzeClicked(CCObject*) {
     m_isAnalyzing = true;
     this->rebuildContent(std::nullopt);
 
+    auto opts = buildAnalysisRequestOptions(m_level, true);
     const int64_t lvlId = static_cast<int64_t>(m_level->m_levelID);
     const std::string lvlName = m_level->m_levelName;
     WeakRef<GeoDanPopup> selfRef = this;
@@ -421,7 +412,7 @@ void GeoDanPopup::onAnalyzeClicked(CCObject*) {
                 }
             });
         },
-        true
+        std::move(opts)
     );
 }
 

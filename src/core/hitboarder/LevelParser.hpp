@@ -37,6 +37,9 @@ private:
         bool isHighDetail,
         double triggerDurationSec,
         double triggerAlpha,
+        double moveDx,
+        double moveDy,
+        bool toggleActivate,
         uint32_t objectIndex,
         HitboarderSummary& outSummary
     );

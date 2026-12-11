@@ -91,7 +91,6 @@ void DanAnalyzer::mapScoreToBadge(double score, DanResult& outResult) {
     const double clamped = std::clamp(score, 1.00, 100.00);
     outResult.danScore = clamped;
 
-    // 20.80 - 100.00 maps to 20_kappa_pp (Kappa High ceiling & hard cap)
     if (clamped >= 20.80) {
         outResult.tier = DanTier::Kappa;
         outResult.subStage = DanSubStage::High;
@@ -131,27 +130,37 @@ double DanAnalyzer::mapRawStrainToDanScale(
     double rawDifficulty,
     const DanCalibrationCurve& curve
 ) noexcept {
-    if (rawDifficulty <= curve.baseAnchorRaw) {
+    // Anchored on bounded channel-composite raw scale:
+    // Stereo Madness (~4.35) -> ~1.18 (1st Dan Low)
+    // Hexagon Force  (~6.80) -> ~4.55 (4th Dan Mid)
+    // Dash           (~6.95) -> ~4.75 (4th Dan Mid/High)
+    // Deadlocked     (~8.65) -> ~6.85 (6th Dan High)
+    // 10th Dan / Extreme (~11.90) -> ~10.90 (10th Dan High)
+    constexpr double kCalibratedBaseRaw   = 4.20;
+    constexpr double kCalibratedTenthRaw  = 11.90;
+    constexpr double kCalibratedKappaRaw  = 24.50;
+    constexpr double kCalibratedCeilRaw   = 55.00;
+
+    (void)curve;
+
+    if (rawDifficulty <= kCalibratedBaseRaw) {
         return 1.00;
     }
 
-    // Segment 1: 1st Dan Low (1.00) -> 10th Dan High (10.90) (linear-progressive ladder)
-    if (rawDifficulty <= curve.tenthDanAnchorRaw) {
-        const double t = (rawDifficulty - curve.baseAnchorRaw) /
-                         std::max(1e-6, curve.tenthDanAnchorRaw - curve.baseAnchorRaw);
+    if (rawDifficulty <= kCalibratedTenthRaw) {
+        const double t = (rawDifficulty - kCalibratedBaseRaw) /
+                         (kCalibratedTenthRaw - kCalibratedBaseRaw);
         return 1.00 + t * 9.90;
     }
 
-    // Segment 2: 10th Dan High (10.90) -> 20_kappa_mm (20.00) (non-linear Greek Dan climb)
-    if (rawDifficulty <= curve.kappaLowAnchorRaw) {
-        const double t = (rawDifficulty - curve.tenthDanAnchorRaw) /
-                         std::max(1e-6, curve.kappaLowAnchorRaw - curve.tenthDanAnchorRaw);
+    if (rawDifficulty <= kCalibratedKappaRaw) {
+        const double t = (rawDifficulty - kCalibratedTenthRaw) /
+                         (kCalibratedKappaRaw - kCalibratedTenthRaw);
         return 10.90 + std::pow(t, 0.85) * 9.10;
     }
 
-    // Segment 3: 20_kappa_mm (20.00) -> 100.00 hard cap (logarithmic extreme/ILL ceiling)
-    const double excess = rawDifficulty - curve.kappaLowAnchorRaw;
-    const double span = std::max(1e-6, curve.ceilingCapAnchorRaw - curve.kappaLowAnchorRaw);
+    const double excess = rawDifficulty - kCalibratedKappaRaw;
+    const double span = kCalibratedCeilRaw - kCalibratedKappaRaw;
     const double logNorm = std::log1p(excess) / std::log1p(span);
     const double mapped = 20.00 + logNorm * 80.00;
     return std::clamp(mapped, 20.00, 100.00);
@@ -172,7 +181,8 @@ DanResult DanAnalyzer::analyze(
     }
 
     const auto& mainPath = memoryReport.mainIntendedPath;
-    const double totalDuration = std::max(kSliceWindowSec, hitboarderSummary.metadata.estimatedDurationSec);
+    const double simEndSec = mainPath.timeline.back().timeSec;
+    const double totalDuration = std::max(kSliceWindowSec, simEndSec);
 
     std::vector<double> sliceDifficulties;
     uint32_t sliceIdx = 0;
@@ -183,7 +193,8 @@ DanResult DanAnalyzer::analyze(
         double sumSpeed = 0.0;
         uint32_t sampleCount = 0;
         bool hasDual = false;
-        uint32_t tightModeSwitches = 0;
+        bool hasMirror = false;
+        uint32_t modeSwitches = 0;
         hitboarder::Gamemode prevMode = hitboarder::Gamemode::Unknown;
 
         for (const auto& st : mainPath.timeline) {
@@ -193,45 +204,57 @@ DanResult DanAnalyzer::analyze(
             sampleCount++;
             sumSpeed += hitboarder::speedMultiplier(st.speed);
             if (st.isDual) hasDual = true;
+            if (st.isMirrored) hasMirror = true;
             if (prevMode != hitboarder::Gamemode::Unknown && st.gamemode != prevMode) {
-                tightModeSwitches++;
+                modeSwitches++;
             }
             prevMode = st.gamemode;
         }
 
-        double maxSliceCps = 0.0;
-        double sumTimingInverse = 0.0;
-        double maxHazardTightness = 0.0;
-        uint32_t clickCount = 0;
+        double peakSliceCps = 0.0;
+        double peakTimingPressure = 0.0;
+        double peakHazardProximity = 0.0;
+        uint32_t clicksInSlice = 0;
 
         for (const auto& win : mainPath.inputWindows) {
             if (win.timeSec < tStart) continue;
             if (win.timeSec > tEnd) break;
 
-            clickCount++;
-            maxSliceCps = std::max(maxSliceCps, win.rollingCps);
+            clicksInSlice++;
+            peakSliceCps = std::max(peakSliceCps, win.rollingCps);
 
-            const double ms = std::clamp(win.windowDurationMs, 4.167, 100.0);
-            sumTimingInverse += (100.0 / ms);
+            const double clampedMs = std::clamp(win.windowDurationMs, 22.0, 150.0);
+            const double timingPressure = 135.0 / clampedMs;
+            peakTimingPressure = std::max(peakTimingPressure, timingPressure);
 
-            if (win.nearestHazardDist < 40.0) {
-                maxHazardTightness = std::max(maxHazardTightness, (40.0 - win.nearestHazardDist) / 2.5);
+            if (win.nearestHazardDist < 42.0) {
+                const double prox = (42.0 - win.nearestHazardDist) / 7.5;
+                peakHazardProximity = std::max(peakHazardProximity, prox);
             }
         }
 
         const double avgSpeed = (sampleCount > 0) ? (sumSpeed / static_cast<double>(sampleCount)) : 1.0;
-        const double memFactor = (sliceIdx < memoryReport.slices.size())
-            ? (memoryReport.slices[sliceIdx].memoryStrain * 14.0)
+        const double memStrain = (sliceIdx < memoryReport.slices.size())
+            ? memoryReport.slices[sliceIdx].memoryStrain
             : 0.0;
 
-        // Direct mechanical & sightread difficulty for this 2.0s window
+        // Bounded channel demands (matching GDodc'd so multi-attribute sections don't additively explode)
+        const double cpsDemand = (peakSliceCps * 1.12 * avgSpeed) + (static_cast<double>(clicksInSlice) * 0.38);
+        const double timingDemand = (peakTimingPressure * 0.90 * std::sqrt(avgSpeed)) + (peakHazardProximity * 0.70);
+        const double speedDemand = std::max(0.0, (avgSpeed - 0.85) * 9.0) + (cpsDemand * 0.42 * avgSpeed);
+        const double flowDemand = (modeSwitches >= 1 && clicksInSlice >= 2)
+            ? (static_cast<double>(modeSwitches) * 1.9 + cpsDemand * 0.50 * avgSpeed)
+            : (cpsDemand * 0.45 + timingDemand * 0.25);
+        const double memoryDemand = memStrain * 12.0;
+
+        const double maxChannel = std::max({timingDemand, cpsDemand, speedDemand, flowDemand, memoryDemand});
+        const double meanChannel = (timingDemand + cpsDemand + speedDemand + flowDemand) * 0.25;
+
         const double rawSlice =
-            (sumTimingInverse * 0.65) +
-            (maxSliceCps * 1.40 * avgSpeed) +
-            (maxHazardTightness * 1.15) +
-            (static_cast<double>(tightModeSwitches) * 2.2) +
-            (hasDual ? 4.0 : 0.0) +
-            memFactor;
+            (0.60 * maxChannel + 0.40 * meanChannel) +
+            (hasDual ? 1.15 : 0.0) +
+            (hasMirror ? 0.35 : 0.0) +
+            (memoryDemand * 0.12);
 
         sliceDifficulties.push_back(rawSlice);
         sliceIdx++;
@@ -244,31 +267,28 @@ DanResult DanAnalyzer::analyze(
         return result;
     }
 
-    // Balance sustained level difficulty against peak section difficulty
-    // so a single isolated spike does not artificially max out the Dan tier.
     std::sort(sliceDifficulties.begin(), sliceDifficulties.end());
 
-    double sumSq = 0.0;
+    // Power-mean (p = 3.5) + top-15% peak blend for true Dan consistency + chokepoint weighting
+    double sumPow = 0.0;
     for (double d : sliceDifficulties) {
-        sumSq += d * d;
+        sumPow += std::pow(std::max(0.0, d), 3.5);
     }
-    const double sustainedRms = std::sqrt(sumSq / static_cast<double>(sliceDifficulties.size()));
+    const double sustainedRating = std::pow(sumPow / static_cast<double>(sliceDifficulties.size()), 1.0 / 3.5);
 
-    // Top 20% section average represents peak passable difficulty without single-click bias
-    const size_t topStartIdx = (sliceDifficulties.size() * 4) / 5;
+    const size_t topStartIdx = (sliceDifficulties.size() * 17) / 20;
     double topSum = 0.0;
     size_t topCount = 0;
     for (size_t i = topStartIdx; i < sliceDifficulties.size(); ++i) {
         topSum += sliceDifficulties[i];
         topCount++;
     }
-    const double peakSectionAvg = (topCount > 0) ? (topSum / static_cast<double>(topCount)) : sustainedRms;
+    const double peakSectionAvg = (topCount > 0) ? (topSum / static_cast<double>(topCount)) : sustainedRating;
 
-    // Slight endurance factor for long levels (> 60s)
-    const double enduranceMult = 1.0 + std::clamp((totalDuration - 60.0) / 600.0, 0.0, 0.15);
-    const double combinedRaw = (0.55 * sustainedRms + 0.45 * peakSectionAvg) * enduranceMult;
+    const double enduranceMult = 1.0 + std::clamp((totalDuration - 60.0) / 600.0, 0.0, 0.12);
+    const double combinedRaw = (0.55 * sustainedRating + 0.45 * peakSectionAvg) * enduranceMult;
 
-    result.sustainedRating = sustainedRms;
+    result.sustainedRating = sustainedRating;
     result.peakSectionRating = peakSectionAvg;
 
     const double danScore = mapRawStrainToDanScale(combinedRaw, curve);

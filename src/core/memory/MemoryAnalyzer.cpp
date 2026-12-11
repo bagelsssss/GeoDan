@@ -226,8 +226,12 @@ void MemoryAnalyzer::computeMemorySlices(
         uint32_t lateTraps = 0;
         for (const auto& inter : summary.interactives) {
             if (inter.bounds.maxX < xStart || inter.bounds.minX > xEnd) continue;
-            if (inter.kind == hitboarder::InteractiveKind::Trigger) {
-                if (inter.triggerAlpha <= 0.15 && inter.triggerDurationMs <= 250) {
+            if (inter.kind == hitboarder::InteractiveKind::Trigger ||
+                inter.kind == hitboarder::InteractiveKind::MoveTrigger ||
+                inter.kind == hitboarder::InteractiveKind::ToggleTrigger) {
+                if ((inter.triggerAlpha <= 0.15 || !inter.toggleActivate ||
+                     std::abs(inter.moveDx) > 0.1 || std::abs(inter.moveDy) > 0.1) &&
+                    inter.triggerDurationMs <= 250) {
                     lateTraps++;
                 }
             }

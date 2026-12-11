@@ -11,7 +11,6 @@ namespace {
 
 bool parseDouble(std::string_view sv, double& out) noexcept {
     if (sv.empty()) return false;
-    // std::from_chars for floating point is supported in Clang/GCC C++17+
     auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out);
     return ec == std::errc{};
 }
@@ -165,6 +164,10 @@ bool isSlopeId(int32_t id) noexcept {
         case 379: case 380: case 381: case 382: case 383:
         case 384: case 385: case 386: case 387: case 388:
         case 389: case 390: case 391:
+        case 665: case 666: case 693: case 694:
+        case 1338: case 1339:
+        case 1743: case 1744: case 1745: case 1746:
+        case 1747: case 1748: case 1749: case 1750:
             return true;
         default:
             return false;
@@ -196,6 +199,9 @@ PortalKind mapPortalId(int32_t id) noexcept {
         case 749:  return PortalKind::TeleportOut;
         case 1331: return PortalKind::ModeSpider;
         case 1933: return PortalKind::ModeNewSwing;
+        case 1917: return PortalKind::DirectionReverse;
+        case 2900:
+        case 2901: return PortalKind::DirectionUp;
         default:   return PortalKind::None;
     }
 }
@@ -211,25 +217,31 @@ InteractiveKind mapInteractiveId(int32_t id) noexcept {
         case 1333: return InteractiveKind::RedOrb;
         case 1704: return InteractiveKind::SpiderOrb;
         case 1751: return InteractiveKind::DashOrb;
+        case 3004: return InteractiveKind::SpiderOrb;
         // Pads
         case 35:   return InteractiveKind::YellowPad;
         case 67:   return InteractiveKind::BluePad;
         case 140:  return InteractiveKind::PinkPad;
         case 1332: return InteractiveKind::RedPad;
         case 1932: return InteractiveKind::SpiderPad;
+        case 3005: return InteractiveKind::SpiderPad;
         // Coins
         case 142:
         case 1329: return InteractiveKind::SecretOrUserCoin;
-        // Special Gameplay Modifier Blocks (H, J, D)
+        // Special Gameplay Modifier Blocks (H, J, D, S)
         case 1859: return InteractiveKind::HBlockModifier;
         case 1813: return InteractiveKind::JBlockModifier;
         case 1755: return InteractiveKind::DBlockModifier;
-        // Triggers (Move, Alpha, Toggle, Spawn, Collision, Touch, Count, Item, etc.)
+        case 1815: case 1829: return InteractiveKind::SBlockModifier;
+        // Dynamic Group Triggers handled explicitly by PhysicsEngine
+        case 901:  return InteractiveKind::MoveTrigger;
+        case 1049: return InteractiveKind::ToggleTrigger;
+        // Other Triggers (Alpha, Pulse, Spawn, Collision, Touch, Count, Item, etc.)
         case 29: case 30: case 104: case 105: case 221: case 717: case 718:
-        case 743: case 744: case 899: case 900: case 901: case 915:
-        case 1006: case 1007: case 1049: case 1268: case 1346: case 1347:
+        case 743: case 744: case 899: case 900: case 915:
+        case 1006: case 1007: case 1268: case 1346: case 1347:
         case 1520: case 1585: case 1595: case 1611: case 1612: case 1613:
-        case 1616: case 1811: case 1812: case 1814: case 1815: case 1816:
+        case 1616: case 1811: case 1812: case 1814: case 1816:
         case 1817: case 1912: case 1913: case 1914: case 1916: case 1917:
         case 1931: case 1934: case 1935: case 2067: case 2068: case 2899:
         case 2900: case 2901: case 2903: case 2904: case 2905: case 2907:
@@ -344,7 +356,12 @@ void LevelParser::parseHeaderTokens(std::string_view headerSegment, LevelMetadat
             : headerSegment.substr(c1 + 1, c2 - (c1 + 1));
 
         int32_t intVal = 0;
-        if (parseInt(val, intVal)) {
+        double doubleVal = 0.0;
+        if (key == "kA13") {
+            if (parseDouble(val, doubleVal)) {
+                outMeta.songOffsetSec = doubleVal;
+            }
+        } else if (parseInt(val, intVal)) {
             if (key == "kA2") {
                 outMeta.startingGamemode = mapHeaderGamemode(intVal);
             } else if (key == "kA3") {
@@ -377,6 +394,8 @@ void LevelParser::parseObjectTokens(
     double y = 0.0;
     double scale = 1.0;
     double rotation = 0.0;
+    bool flipX = false;
+    bool flipY = false;
     int32_t groupId = 0;
     int32_t targetGroupId = 0;
     int32_t linkId = 0;
@@ -385,6 +404,10 @@ void LevelParser::parseObjectTokens(
     bool isHighDetail = false;
     double triggerDurationSec = 0.0;
     double triggerAlpha = 1.0;
+    double moveDx = 0.0;
+    double moveDy = 0.0;
+    bool toggleActivate = true;
+    bool hasToggleKey = false;
 
     size_t pos = 0;
     while (pos < objectSegment.size()) {
@@ -403,11 +426,31 @@ void LevelParser::parseObjectTokens(
                 case 1:   parseInt(valStr, id); break;
                 case 2:   parseDouble(valStr, x); break;
                 case 3:   parseDouble(valStr, y); break;
+                case 4: {
+                    int32_t flag = 0;
+                    if (parseInt(valStr, flag)) flipX = (flag == 1);
+                    break;
+                }
+                case 5: {
+                    int32_t flag = 0;
+                    if (parseInt(valStr, flag)) flipY = (flag == 1);
+                    break;
+                }
                 case 6:   parseDouble(valStr, rotation); break;
                 case 10:  parseDouble(valStr, triggerDurationSec); break;
+                case 28:  parseDouble(valStr, moveDx); break;
+                case 29:  parseDouble(valStr, moveDy); break;
                 case 32:  parseDouble(valStr, scale); break;
                 case 35:  parseDouble(valStr, triggerAlpha); break;
                 case 51:  parseInt(valStr, targetGroupId); break;
+                case 56: {
+                    int32_t flag = 0;
+                    if (parseInt(valStr, flag)) {
+                        toggleActivate = (flag == 1);
+                        hasToggleKey = true;
+                    }
+                    break;
+                }
                 case 57: {
                     // Group IDs can be period-separated (e.g., "10.12.45"); take primary group
                     size_t dot = valStr.find('.');
@@ -444,9 +487,40 @@ void LevelParser::parseObjectTokens(
         outSummary.metadata.maxObjectX = x;
     }
 
+    // In GD, Toggle trigger (1049) omits key 56 when "Activate Group" is unchecked (deactivate)
+    if (id == 1049 && !hasToggleKey) {
+        toggleActivate = false;
+    }
+
+    // Normalize GD flipY/flipX onto effective slope rotation so ceiling slopes map to 180/270
+    double effectiveRotation = rotation;
+    if (isSlopeId(id)) {
+        int32_t rawRot = static_cast<int32_t>(std::round(rotation)) % 360;
+        if (rawRot < 0) rawRot += 360;
+        int32_t rot = 0;
+        if (rawRot >= 45 && rawRot < 135) rot = 90;
+        else if (rawRot >= 135 && rawRot < 225) rot = 180;
+        else if (rawRot >= 225 && rawRot < 315) rot = 270;
+
+        if (flipY) {
+            if (rot == 0) rot = 270;
+            else if (rot == 90) rot = 180;
+            else if (rot == 180) rot = 90;
+            else if (rot == 270) rot = 0;
+        }
+        if (flipX) {
+            if (rot == 0) rot = 90;
+            else if (rot == 90) rot = 0;
+            else if (rot == 180) rot = 270;
+            else if (rot == 270) rot = 180;
+        }
+        effectiveRotation = static_cast<double>(rot);
+    }
+
     classifyObject(
-        id, x, y, scale, rotation, groupId, targetGroupId, linkId,
+        id, x, y, scale, effectiveRotation, groupId, targetGroupId, linkId,
         isNoTouch, isPassable, isHighDetail, triggerDurationSec, triggerAlpha,
+        moveDx, moveDy, toggleActivate,
         objectIndex, outSummary
     );
 }
@@ -465,21 +539,40 @@ void LevelParser::classifyObject(
     bool /*isHighDetail*/,
     double triggerDurationSec,
     double triggerAlpha,
+    double moveDx,
+    double moveDy,
+    bool toggleActivate,
     uint32_t objectIndex,
     HitboarderSummary& outSummary
 ) {
     const double s = (scale > 0.05) ? scale : 1.0;
 
-    // 1. Check Portals
+    // 1. Check Portals & Screen-Wide Direction Triggers
     PortalKind portalKind = mapPortalId(id);
     if (portalKind != PortalKind::None) {
-        const double halfW = 15.0 * s;
-        const double halfH = 45.0 * s;
+        AABB bounds{x - 15.0 * s, y - 45.0 * s, x + 15.0 * s, y + 45.0 * s};
+        if (id == 2900 || id == 2901) {
+            int32_t rot = static_cast<int32_t>(std::round(rotationDeg)) % 360;
+            if (rot < 0) rot += 360;
+            if (rot >= 45 && rot < 135) {
+                portalKind = PortalKind::DirectionDown;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else if (rot >= 225 && rot < 315) {
+                portalKind = PortalKind::DirectionUp;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else if (rot >= 135 && rot < 225) {
+                portalKind = PortalKind::DirectionReverse;
+                bounds = AABB{x - 30.0, -500.0, x + 30.0, 20000.0};
+            } else {
+                portalKind = PortalKind::DirectionRight;
+                bounds = AABB{x - 450.0, y - 24.0, x + 450.0, y + 24.0};
+            }
+        }
         outSummary.portals.push_back(PortalObject{
             .objectIndex = objectIndex,
             .objectId = id,
             .kind = portalKind,
-            .bounds = AABB{x - halfW, y - halfH, x + halfW, y + halfH},
+            .bounds = bounds,
             .linkId = linkId
         });
         return;
@@ -490,7 +583,9 @@ void LevelParser::classifyObject(
     if (interKind != InteractiveKind::None) {
         if (interKind == InteractiveKind::SecretOrUserCoin) {
             outSummary.metadata.coinCount++;
-        } else if (interKind == InteractiveKind::Trigger) {
+        } else if (interKind == InteractiveKind::Trigger ||
+                   interKind == InteractiveKind::MoveTrigger ||
+                   interKind == InteractiveKind::ToggleTrigger) {
             outSummary.metadata.triggerCount++;
         }
 
@@ -502,7 +597,10 @@ void LevelParser::classifyObject(
             .bounds = AABB{x - half, y - half, x + half, y + half},
             .targetGroupId = targetGroupId,
             .triggerDurationMs = static_cast<int32_t>(std::round(triggerDurationSec * 1000.0)),
-            .triggerAlpha = triggerAlpha
+            .triggerAlpha = triggerAlpha,
+            .moveDx = moveDx,
+            .moveDy = moveDy,
+            .toggleActivate = toggleActivate
         });
         return;
     }
@@ -583,14 +681,19 @@ void LevelParser::classifyObject(
 }
 
 void LevelParser::applyModifierBlocks(HitboarderSummary& summary) {
-    // Upgrade overlapping BlueSolid blocks to BlueHBlockSolid when paired with an H-Block modifier
+    // Upgrade overlapping BlueSolid blocks to BlueHBlockSolid / BlueDBlockSolid
     std::vector<AABB> hBlocks;
+    std::vector<AABB> dBlocks;
     std::unordered_set<int32_t> alphaZeroGroups;
 
     for (const auto& inter : summary.interactives) {
         if (inter.kind == InteractiveKind::HBlockModifier) {
             hBlocks.push_back(inter.bounds);
-        } else if (inter.kind == InteractiveKind::Trigger &&
+        } else if (inter.kind == InteractiveKind::DBlockModifier) {
+            dBlocks.push_back(inter.bounds);
+        } else if ((inter.kind == InteractiveKind::Trigger ||
+                    inter.kind == InteractiveKind::MoveTrigger ||
+                    inter.kind == InteractiveKind::ToggleTrigger) &&
                    inter.targetGroupId > 0 &&
                    inter.triggerAlpha <= 0.05) {
             alphaZeroGroups.insert(inter.targetGroupId);
@@ -600,6 +703,14 @@ void LevelParser::applyModifierBlocks(HitboarderSummary& summary) {
     for (auto& border : summary.borders) {
         if (border.groupId > 0 && alphaZeroGroups.contains(border.groupId)) {
             border.isInvisibleOrAlphaZero = true;
+        }
+        if (border.kind == BorderKind::BlueSolid) {
+            for (const auto& db : dBlocks) {
+                if (border.bounds.intersects(db)) {
+                    border.kind = BorderKind::BlueDBlockSolid;
+                    break;
+                }
+            }
         }
         if (border.kind == BorderKind::BlueSolid) {
             for (const auto& hb : hBlocks) {
