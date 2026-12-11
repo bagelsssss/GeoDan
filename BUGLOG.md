@@ -31,7 +31,7 @@ Status key:
 
 | Local SHA / Patch ID | Agent | Target Branch | Base SHA | Linked Bugs | Summary & Status |
 |---|---|---|---|---|---|
-| *(None currently unpushed)* | — | — | — | — | All prior Claude sandbox commits (`838c1ef` / patch sets) were superseded and pushed to `claude-workflow/master` (`a35167a`) and `claude-implementation/gemini-merge-gamemode-fixes` (`15a765c`). |
+| `492d2e4` | Claude | `claude-implementation/bug-fix#027` | `b23f407` | `BUG-026` | Remove `243`/`244` from solid list; add `61`, `363–368`, `667` to hazards; bump `kAlgorithmVersion` 7→8. Compiles (`build-cli`); not verified on regression levels. **PENDING PUSH** (awaiting confirmation). BUG-027 pruning fix not started. |
 
 ### B. Pushed Commits Log
 
