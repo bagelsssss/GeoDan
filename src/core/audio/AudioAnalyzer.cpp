@@ -12,6 +12,14 @@ namespace geodan::audio {
 
 namespace {
 
+uint64_t readLE64(const uint8_t* p) noexcept {
+    uint64_t val = 0;
+    for (int i = 0; i < 8; ++i) {
+        val |= static_cast<uint64_t>(p[i]) << (i * 8);
+    }
+    return val;
+}
+
 uint32_t readLE32(const uint8_t* p) noexcept {
     return static_cast<uint32_t>(p[0]) |
            (static_cast<uint32_t>(p[1]) << 8) |
@@ -207,13 +215,22 @@ std::vector<double> parseOggOnsets(
     double songOffsetSec,
     double maxDurationSec
 ) {
+    constexpr double kFrameStepSec = 0.020; // Uniform 20ms grid
+    uint32_t sampleRate = 44100;
+    uint64_t prevGranule = 0;
+    bool hasPrevGranule = false;
+
     std::vector<double> energy;
+    energy.reserve(static_cast<size_t>(maxDurationSec / kFrameStepSec) + 32);
+
     size_t pos = 0;
     while (pos + 27 <= bytes.size()) {
         if (bytes[pos] != 'O' || bytes[pos + 1] != 'g' || bytes[pos + 2] != 'g' || bytes[pos + 3] != 'S') {
             pos++;
             continue;
         }
+
+        const uint64_t granulePos = readLE64(&bytes[pos + 6]);
         const uint8_t numSegments = bytes[pos + 26];
         if (pos + 27 + numSegments > bytes.size()) break;
 
@@ -224,18 +241,44 @@ std::vector<double> parseOggOnsets(
         const size_t pageStart = pos + 27 + numSegments;
         const size_t pageEnd = std::min(bytes.size(), pageStart + bodyBytes);
 
-        if (pageEnd > pageStart + 16) {
-            double diffSum = 0.0;
-            for (size_t k = pageStart + 1; k < pageEnd; ++k) {
-                diffSum += std::abs(static_cast<int>(bytes[k]) - static_cast<int>(bytes[k - 1]));
+        // Extract sample rate from Vorbis Identification header (packet type 0x01 + "vorbis")
+        if (granulePos == 0 && pageEnd >= pageStart + 16 &&
+            bytes[pageStart] == 0x01 &&
+            bytes[pageStart + 1] == 'v' && bytes[pageStart + 2] == 'o' &&
+            bytes[pageStart + 3] == 'r' && bytes[pageStart + 4] == 'b' &&
+            bytes[pageStart + 5] == 'i' && bytes[pageStart + 6] == 's') {
+            const uint32_t sr = readLE32(&bytes[pageStart + 12]);
+            if (sr >= 8000 && sr <= 192000) {
+                sampleRate = sr;
             }
-            energy.push_back(diffSum / static_cast<double>(pageEnd - pageStart));
+        }
+
+        // Skip header pages (granulePos == 0) and unfinished spanning pages (granulePos == UINT64_MAX)
+        if (granulePos > 0 && granulePos != UINT64_MAX) {
+            if (!hasPrevGranule) {
+                prevGranule = 0;
+                hasPrevGranule = true;
+            }
+            if (granulePos > prevGranule) {
+                const uint64_t deltaSamples = granulePos - prevGranule;
+                // VBR Vorbis bits-per-sample proxy: transients require higher MDCT residue bitrates
+                const double bitsPerSample = (static_cast<double>(bodyBytes) * 8.0) /
+                                             static_cast<double>(deltaSamples);
+                const double normEnergy = std::clamp(bitsPerSample / 8.0, 0.0, 2.0);
+
+                const double endSec = static_cast<double>(granulePos) / static_cast<double>(sampleRate);
+                const size_t targetFrames = static_cast<size_t>(std::ceil(endSec / kFrameStepSec));
+                while (energy.size() < targetFrames && energy.size() < 60000) {
+                    energy.push_back(normEnergy);
+                }
+                prevGranule = granulePos;
+            }
         }
 
         pos = pageEnd;
     }
 
-    return detectOnsetsFromEnvelope(energy, 0.023, songOffsetSec, maxDurationSec);
+    return detectOnsetsFromEnvelope(energy, kFrameStepSec, songOffsetSec, maxDurationSec);
 }
 
 } // namespace

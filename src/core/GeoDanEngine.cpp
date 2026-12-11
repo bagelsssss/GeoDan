@@ -43,12 +43,13 @@ void GeoDanEngine::loadFromDiskLocked() {
         int64_t lvlId = 0;
         uint64_t objHash = 0;
         uint32_t algoVer = 0;
+        int isValidFlag = 1;
         double danScore = 1.0;
         double overallDemand = 0.0;
         uint32_t mainSkillRaw = 0;
         uint32_t lengthRaw = 0;
 
-        if (!(ss >> lvlId >> objHash >> algoVer >> danScore >> overallDemand >> mainSkillRaw >> lengthRaw)) {
+        if (!(ss >> lvlId >> objHash >> algoVer >> isValidFlag >> danScore >> overallDemand >> mainSkillRaw >> lengthRaw)) {
             continue;
         }
         if (algoVer != kAlgorithmVersion) {
@@ -59,6 +60,17 @@ void GeoDanEngine::loadFromDiskLocked() {
         res.levelId = lvlId;
         res.objectHash = objHash;
         res.algorithmVersion = algoVer;
+
+        if (isValidFlag == 0) {
+            res.hitboarder.status = hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers;
+            res.hitboarder.statusMessage =
+                "Not rated: part of this level could not be simulated and was estimated (low confidence).";
+            res.dan.isValid = false;
+            res.dan.statusMessage = res.hitboarder.statusMessage;
+            res.gdodcd.isValid = false;
+            m_cache[CacheKey{lvlId, objHash, algoVer}] = std::move(res);
+            continue;
+        }
 
         res.dan.isValid = true;
         dan::DanAnalyzer::mapScoreToBadge(danScore, res.dan);
@@ -110,11 +122,16 @@ void GeoDanEngine::saveToDiskLocked() const {
 
     out << "# GeoDan Persistent Cache v" << kAlgorithmVersion << "\n";
     for (const auto& [key, res] : m_cache) {
-        if (!res.dan.isValid || !res.gdodcd.isValid) continue;
+        const bool isRated = res.dan.isValid && res.gdodcd.isValid;
+        const bool isUnratedLowConf =
+            !res.dan.isValid &&
+            res.hitboarder.status == hitboarder::AnalysisStatus::LowConfidenceHeavyTriggers;
+        if (!isRated && !isUnratedLowConf) continue;
 
         out << key.levelId << ' '
             << key.objectHash << ' '
             << key.algorithmVersion << ' '
+            << (isRated ? 1 : 0) << ' '
             << res.dan.danScore << ' '
             << res.gdodcd.overallDemand << ' '
             << static_cast<uint32_t>(res.gdodcd.mainSkillset) << ' '

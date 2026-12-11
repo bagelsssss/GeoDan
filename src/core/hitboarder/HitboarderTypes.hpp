@@ -54,11 +54,12 @@ inline constexpr double speedMultiplier(SpeedTier speed) noexcept {
 }
 
 enum class BorderKind : uint8_t {
-    RedLethal = 0,
-    BlueSolid,
-    BlueHBlockSolid,
-    BluePassablePlatform,
-    BlueSlope
+    RedLethal = 0,          // Spikes, saws, lethal slopes/monsters
+    BlueSolid,              // Standard solid blocks/platforms
+    BlueHBlockSolid,        // Solid marked with H-block (allows head bumps in Cube/Robot)
+    BlueDBlockSolid,        // Solid marked with D-block (allows Wave sliding)
+    BluePassablePlatform,   // One-way top platform (slab/bridge)
+    BlueSlope               // 45-deg / 26.5-deg ramp
 };
 
 enum class PortalKind : uint8_t {
@@ -142,8 +143,8 @@ struct BorderBox {
     double rotationDeg = 0.0;
     int32_t groupId = 0;
     bool isInvisibleOrAlphaZero = false;
-    bool isReachable = false;
-    double minPlayerClearance = 1e9;
+    bool isReachable = false;           // Populated in Step 3 reachability pass
+    double minPlayerClearance = 1e9;    // Closest distance to simulated player hitbox
 };
 
 struct PortalObject {
@@ -151,7 +152,7 @@ struct PortalObject {
     int32_t objectId = 0;
     PortalKind kind = PortalKind::None;
     AABB bounds{};
-    int32_t linkId = 0;
+    int32_t linkId = 0;                 // Used for paired teleport portals
 };
 
 struct InteractiveObject {
@@ -171,8 +172,8 @@ struct LevelMetadata {
     int64_t levelId = 0;
     uint64_t objectHash = 0;
     std::string levelName;
-    bool isPlatformer = false;
-    bool startsTwoPlayer = false;
+    bool isPlatformer = false;          // kA22 / platformer mode flag
+    bool startsTwoPlayer = false;       // kA10 / 2P mode flag
     Gamemode startingGamemode = Gamemode::Cube;
     SpeedTier startingSpeed = SpeedTier::Normal1x;
     bool startsMini = false;
@@ -228,11 +229,19 @@ struct PlayerState {
     }
 
     [[nodiscard]] AABB dualOuterHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 3.0 : 5.0;
+            return AABB{x - half, dualY - half, x + half, dualY + half};
+        }
         const double half = isMini ? 9.0 : 15.0;
         return AABB{x - half, dualY - half, x + half, dualY + half};
     }
 
     [[nodiscard]] AABB dualInnerHitbox() const noexcept {
+        if (gamemode == Gamemode::Wave) {
+            const double half = isMini ? 1.8 : 3.0;
+            return AABB{x - half, dualY - half, x + half, dualY + half};
+        }
         const double half = isMini ? 2.7 : 4.5;
         return AABB{x - half, dualY - half, x + half, dualY + half};
     }
@@ -247,9 +256,9 @@ struct InputWindow {
     bool isHoldAction = false;
     bool isOrbOrPad = false;
     uint32_t validTickSpan = 1;
-    double windowDurationMs = 4.167;
+    double windowDurationMs = 0.0;      // Tightness of valid input window
     double rollingCps = 0.0;
-    double nearestHazardDist = 1e9;
+    double nearestHazardDist = 1e9;     // Distance to closest reachable Red/fatal border
 };
 
 struct CandidatePath {
