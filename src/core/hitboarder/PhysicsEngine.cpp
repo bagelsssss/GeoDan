@@ -1000,7 +1000,6 @@ void PhysicsEngine::solveLevel(
     emitLiveSnapshot(summary, beam, furthestBranch, targetEndX, 0, params.progressCallback);
 
     while (tick < maxTicks && !beam.empty()) {
-<<<<<<< HEAD
         if (params.progressCallback) {
             const auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPreviewEmit).count() >= 28) {
@@ -1008,10 +1007,7 @@ void PhysicsEngine::solveLevel(
                 emitLiveSnapshot(summary, beam, furthestBranch, targetEndX, tick, params.progressCallback);
             }
         }
-        // Adaptive step: finer 2-tick (120Hz) control for tight Wave/Ship/3x-4x corridors
-=======
         // Adaptive step: finer 1-tick (240Hz) control for tight Wave/Ship/3x-4x corridors
->>>>>>> origin/gemini-implementation/blast-processing-fix
         bool needsFineStep = false;
         for (const auto& b : beam) {
             if (b.state.gamemode == Gamemode::Wave ||
