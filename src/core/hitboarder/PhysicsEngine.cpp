@@ -1,6 +1,7 @@
 #include "PhysicsEngine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <span>
 #include <utility>
@@ -954,7 +955,9 @@ void PhysicsEngine::solveLevel(
                         if (triggeredOrb) {
                             estWindowMs *= 0.85;
                         }
-                        estWindowMs = std::clamp(estWindowMs, 22.0, 150.0);
+                        // Floor at 1 frame (240 Hz) so tight windows are representable; the
+                        // timing score in GDodcdAnalyzer decides how much each width counts.
+                        estWindowMs = std::clamp(estWindowMs, 4.1667, 150.0);
 
                         child.inputWindows.push_back(InputWindow{
                             .startTick = child.state.tick,
@@ -1043,13 +1046,29 @@ void PhysicsEngine::solveLevel(
                 return a.strain < b.strain;
             });
 
+        // Phase-quota selection: group candidates by vertical-velocity phase so that
+        // low-strain grounded paths cannot crowd out early-jump (vy != 0) trajectories.
+        // Pass 1 gives each non-empty phase an equal share of the beam (strain order
+        // within a phase); pass 2 fills any remaining slots purely by strain.
+        constexpr int kPhaseCount = 9;
+        std::array<std::vector<size_t>, kPhaseCount> byPhase;
+        for (size_t i = 0; i < nextCandidates.size(); ++i) {
+            const int vyBucket = std::clamp(static_cast<int>(std::round(nextCandidates[i].state.vy / 200.0)), -4, 4) + 4;
+            byPhase[static_cast<size_t>(vyBucket)].push_back(i);
+        }
+        size_t activePhases = 0;
+        for (const auto& phase : byPhase) {
+            if (!phase.empty()) ++activePhases;
+        }
+        const size_t quota = std::max<size_t>(1, params.beamWidth / std::max<size_t>(1, activePhases));
+
         beam.clear();
         std::vector<int> occupiedBuckets;
         occupiedBuckets.reserve(params.beamWidth);
+        std::vector<bool> taken(nextCandidates.size(), false);
 
-        for (auto& cand : nextCandidates) {
-            if (beam.size() >= params.beamWidth) break;
-
+        auto tryAdd = [&](size_t idx) -> bool {
+            auto& cand = nextCandidates[idx];
             const int yBucket = static_cast<int>(std::floor(cand.state.y / 14.0));
             const int vyBucket = std::clamp(static_cast<int>(std::round(cand.state.vy / 200.0)), -4, 4) + 4;
             const int stateKey = (yBucket * 72) +
@@ -1057,12 +1076,31 @@ void PhysicsEngine::solveLevel(
                                  (cand.state.gravityFlipped ? 4 : 0) +
                                  (cand.state.isGrounded ? 2 : 0) +
                                  (cand.state.isHolding ? 1 : 0);
+            if (std::find(occupiedBuckets.begin(), occupiedBuckets.end(), stateKey) != occupiedBuckets.end()) {
+                return false;
+            }
+            occupiedBuckets.push_back(stateKey);
+            beam.push_back(std::move(cand));
+            taken[idx] = true;
+            return true;
+        };
 
-            if (std::find(occupiedBuckets.begin(), occupiedBuckets.end(), stateKey) == occupiedBuckets.end()) {
-                occupiedBuckets.push_back(stateKey);
-                beam.push_back(std::move(cand));
+        for (const auto& phase : byPhase) {
+            size_t added = 0;
+            for (size_t idx : phase) {
+                if (beam.size() >= params.beamWidth || added >= quota) break;
+                if (tryAdd(idx)) ++added;
             }
         }
+        for (size_t i = 0; i < nextCandidates.size() && beam.size() < params.beamWidth; ++i) {
+            if (!taken[i]) tryAdd(i);
+        }
+
+        // Keep the beam ordered by strain so beam.front() remains the lead branch.
+        std::sort(beam.begin(), beam.end(),
+            [](const BeamBranch& a, const BeamBranch& b) {
+                return a.strain < b.strain;
+            });
 
         tick += stepTicks;
     }

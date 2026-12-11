@@ -16,7 +16,7 @@
 
 namespace geodan {
 
-inline constexpr uint32_t kAlgorithmVersion = 8;
+inline constexpr uint32_t kAlgorithmVersion = 9;
 
 struct AnalysisRequestOptions {
     bool forceRecompute = false;

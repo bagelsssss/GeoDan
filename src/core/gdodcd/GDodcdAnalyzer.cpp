@@ -11,7 +11,18 @@ namespace {
 
 constexpr double kSliceWindowSec = 2.0;
 constexpr double kSliceStepSec = 0.5;
-constexpr double kSixFramesMsAt240Hz = 25.0; // 6 frames @ 240Hz = 25.0ms
+// A click counts as a timing when its frame window is under 20 frames @ 240Hz (~83.3 ms).
+// Narrower windows score higher; the score reaches zero at 20 frames.
+constexpr double kTimingWindowFrames = 20.0;
+constexpr double kTimingWindowMaxMs = kTimingWindowFrames * (1000.0 / 240.0);
+constexpr double kTimingScoreMax = 26.0;
+constexpr double kTimingScoreExp = 1.35;
+
+// Timing value for a click window of `frames240` frames (1 frame = best, 20 = zero).
+inline double timingValueForFrames(double frames240) {
+    const double f = std::max(1.0, frames240);
+    return kTimingScoreMax * std::pow(std::max(0.0, (kTimingWindowFrames - f) / (kTimingWindowFrames - 1.0)), kTimingScoreExp);
+}
 
 SkillsetId gamemodeToSkillset(hitboarder::Gamemode mode) noexcept {
     switch (mode) {
@@ -178,8 +189,8 @@ GDodcdProfile GDodcdAnalyzer::analyze(
         double peakLocalCps = 0.0;
         uint32_t clicksInSlice = 0;
         uint32_t orbOrPadClicks = 0;
-        uint32_t tightTimingClicks = 0; // Frame window < 6 frames (< 25.0ms at 240Hz)
-        double minFrameWindowMs = kSixFramesMsAt240Hz;
+        uint32_t tightTimingClicks = 0; // Frame window < 20 frames (< ~83.3ms at 240Hz)
+        double minFrameWindowMs = kTimingWindowMaxMs;
         double tightTimingAccum = 0.0;
         double beatSyncScoreSum = 0.0;
         uint32_t syncedClicks = 0;
@@ -192,14 +203,13 @@ GDodcdProfile GDodcdAnalyzer::analyze(
             if (win.isOrbOrPad) orbOrPadClicks++;
             peakLocalCps = std::max(peakLocalCps, win.rollingCps);
 
-            // 1. TIMINGS: Only issued when frame window < 6 frames (< 25.0ms @ 240Hz)
-            if (win.windowDurationMs < kSixFramesMsAt240Hz) {
+            // 1. TIMINGS: Issued when frame window < 20 frames (< ~83.3ms @ 240Hz)
+            if (win.windowDurationMs < kTimingWindowMaxMs) {
                 tightTimingClicks++;
                 minFrameWindowMs = std::min(minFrameWindowMs, win.windowDurationMs);
-                // 1 frame (4.17ms) -> ~24.0; 2 frames (8.33ms) -> ~17.5; 5 frames (20.8ms) -> ~4.5
-                const double frames240 = std::max(1.0, win.windowDurationMs / 4.1667);
-                const double clickTimingVal = 26.0 * std::pow((6.0 - frames240) / 5.0, 1.35);
-                tightTimingAccum += clickTimingVal;
+                // 1 frame -> 26.0; 10 frames -> ~7.6; 19 frames -> ~0.3; 20+ frames -> 0
+                const double frames240 = win.windowDurationMs / (1000.0 / 240.0);
+                tightTimingAccum += timingValueForFrames(frames240);
             }
 
             // 2. CLICKSYNC: Compare click timestamp against song beats/onsets (<= 45ms tolerance)
@@ -235,11 +245,11 @@ GDodcdProfile GDodcdAnalyzer::analyze(
         // REDEFINED SKILLSET FORMULAS (Each maintains its own sliceGraph)
         // ---------------------------------------------------------------------
 
-        // 1. TIMINGS (< 6 frames @ 240Hz; targets minimum frames needed to pass)
+        // 1. TIMINGS (< 20 frames @ 240Hz; the tightest click sets the worst-case score)
         double timingDemand = 0.0;
         if (tightTimingClicks > 0) {
-            const double minFrames = std::max(1.0, minFrameWindowMs / 4.1667);
-            const double worstClickScore = 26.0 * std::pow((6.0 - minFrames) / 5.0, 1.35);
+            const double minFrames = std::max(1.0, minFrameWindowMs / (1000.0 / 240.0));
+            const double worstClickScore = timingValueForFrames(minFrames);
             const double densityBonus = 1.0 + 0.18 * std::min<uint32_t>(tightTimingClicks - 1, 6);
             timingDemand = (0.65 * worstClickScore + 0.35 * (tightTimingAccum / tightTimingClicks)) * densityBonus;
         }
