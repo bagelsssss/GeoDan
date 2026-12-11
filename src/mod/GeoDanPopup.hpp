@@ -31,6 +31,11 @@ protected:
     std::optional<LevelAnalysisResult> m_currentResult;
     gdodcd::SkillsetId m_selectedGraphSkill = gdodcd::SkillsetId::Overall;
 
+    // Graph display toggles. Gamemode lines (cube) and skillset lines (trophy) cannot both be off.
+    bool m_showGamemodeLines = true;
+    bool m_showSkillsetLines = true;
+    bool m_barGraph = false;
+
     bool m_isAnalyzing = false;
     float m_analyzeElapsedSec = 0.f;
 
@@ -42,6 +47,9 @@ protected:
     void onInfoClicked(cocos2d::CCObject* sender);
     void onGamemodesClicked(cocos2d::CCObject* sender);
     void onSkillsetGraphSelected(cocos2d::CCObject* sender);
+    void onCubeToggleClicked(cocos2d::CCObject* sender);
+    void onTrophyToggleClicked(cocos2d::CCObject* sender);
+    void onGraphStyleToggleClicked(cocos2d::CCObject* sender);
 
     static std::string extractDecompressedLevelString(GJGameLevel* level);
     static std::string resolveLevelAudioPath(GJGameLevel* level);

@@ -119,6 +119,46 @@ public:
     }
 };
 
+// Trophy icon for the "Show skillsets" toggle: a cup on a stem and base. Dimmed when off.
+CCNode* createTrophyBadge(bool on) {
+    auto container = CCNode::create();
+    container->setContentSize({26.f, 26.f});
+    auto draw = CCDrawNode::create();
+    const ccColor4F gold = on ? ccc4f(1.f, 0.82f, 0.25f, 1.f) : ccc4f(0.45f, 0.45f, 0.5f, 1.f);
+    const ccColor4F none = ccc4f(0.f, 0.f, 0.f, 0.f);
+    CCPoint cup[4] = {{5.f, 20.f}, {21.f, 20.f}, {18.f, 11.f}, {8.f, 11.f}};
+    draw->drawPolygon(cup, 4, gold, 0.f, none);
+    CCPoint stem[4] = {{11.f, 11.f}, {15.f, 11.f}, {14.f, 6.f}, {12.f, 6.f}};
+    draw->drawPolygon(stem, 4, gold, 0.f, none);
+    CCPoint base[4] = {{8.f, 6.f}, {18.f, 6.f}, {18.f, 3.f}, {8.f, 3.f}};
+    draw->drawPolygon(base, 4, gold, 0.f, none);
+    container->addChild(draw);
+    return container;
+}
+
+// Icon for the graph style toggle: bars when barMode, zig-zag line otherwise.
+CCNode* createGraphStyleBadge(bool barMode) {
+    auto container = CCNode::create();
+    container->setContentSize({26.f, 26.f});
+    auto draw = CCDrawNode::create();
+    const ccColor4F col = ccc4f(0.45f, 0.85f, 1.f, 1.f);
+    if (barMode) {
+        for (int i = 0; i < 4; ++i) {
+            const float x = 5.f + static_cast<float>(i) * 5.f;
+            const float h = (i % 2 == 0) ? 18.f : 11.f;
+            CCPoint bar[4] = {{x, 4.f}, {x + 3.f, 4.f}, {x + 3.f, 4.f + h}, {x, 4.f + h}};
+            draw->drawPolygon(bar, 4, col, 0.f, ccc4f(0.f, 0.f, 0.f, 0.f));
+        }
+    } else {
+        const CCPoint pts[5] = {{4.f, 8.f}, {10.f, 18.f}, {15.f, 6.f}, {20.f, 16.f}, {23.f, 12.f}};
+        for (int i = 0; i < 4; ++i) {
+            draw->drawSegment(pts[i], pts[i + 1], 1.6f, col);
+        }
+    }
+    container->addChild(draw);
+    return container;
+}
+
 // Creates a crisp circular Cube icon sprite matching the user's hand-drawn cube button sketch
 CCNode* createCubeButtonBadge() {
     auto container = CCNode::create();
@@ -694,21 +734,39 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     }
     auto mainSkillLbl = CCLabelBMFont::create(mainHeader.c_str(), "bigFont.fnt");
     mainSkillLbl->setAnchorPoint({0.f, 0.5f});
-    mainSkillLbl->limitLabelWidth(rightW - 52.f, 0.43f, 0.24f);
+    mainSkillLbl->limitLabelWidth(rightW - 112.f, 0.43f, 0.24f);
     mainSkillLbl->setPosition({14.f, rightH - 24.f});
     m_rightContent->addChild(mainSkillLbl);
 
-    // Cube Icon Button in top-right of right pane -> Opens Gamemode Breakdown Popup
-    auto cubeMenu = CCMenu::create();
-    cubeMenu->setPosition({rightW - 22.f, rightH - 23.f});
-    auto cubeBadge = createCubeButtonBadge();
-    auto cubeBtn = CCMenuItemSpriteExtra::create(
-        cubeBadge,
+    // Top-right toggle row: [graph style] [trophy: skillset lines] [cube: gamemode lines]
+    auto toggleMenu = CCMenu::create();
+    toggleMenu->setPosition({0.f, 0.f});
+    m_rightContent->addChild(toggleMenu, 10);
+
+    auto styleBtn = CCMenuItemSpriteExtra::create(
+        createGraphStyleBadge(m_barGraph),
         this,
-        menu_selector(GeoDanPopup::onGamemodesClicked)
+        menu_selector(GeoDanPopup::onGraphStyleToggleClicked)
     );
-    cubeMenu->addChild(cubeBtn);
-    m_rightContent->addChild(cubeMenu, 10);
+    styleBtn->setPosition({rightW - 98.f, rightH - 23.f});
+    toggleMenu->addChild(styleBtn);
+
+    auto trophyBtn = CCMenuItemSpriteExtra::create(
+        createTrophyBadge(m_showSkillsetLines),
+        this,
+        menu_selector(GeoDanPopup::onTrophyToggleClicked)
+    );
+    trophyBtn->setPosition({rightW - 60.f, rightH - 23.f});
+    toggleMenu->addChild(trophyBtn);
+
+    auto cubeBtn = CCMenuItemSpriteExtra::create(
+        createCubeButtonBadge(),
+        this,
+        menu_selector(GeoDanPopup::onCubeToggleClicked)
+    );
+    cubeBtn->setPosition({rightW - 22.f, rightH - 23.f});
+    cubeBtn->setOpacity(m_showGamemodeLines ? 255 : 90);
+    toggleMenu->addChild(cubeBtn);
 
     // =========================================================================
     // RIGHT PANE: Horizontal Skillset Scrollbar (Skillsets ONLY — Gamemodes & Memory excluded)
@@ -863,40 +921,110 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
         m_timeAnalyzeLbl->setPosition({graphX, 12.f});
         m_rightContent->addChild(m_timeAnalyzeLbl, 4);
     } else if (hasValid) {
-        // Select either Overall averaged graph or the clicked skillset's individual graph
-        const auto& chosenBar = optResult->gdodcd.skillsetScores[static_cast<size_t>(m_selectedGraphSkill)];
-        std::vector<double> series = chosenBar.sliceGraph;
-        if (series.empty()) {
-            series.reserve(optResult->gdodcd.slices.size());
+        // Every visible gamemode and skillset series, drawn as lines or bars.
+        static const ccColor4F kSeriesPalette[] = {
+            ccc4f(0.32f, 0.78f, 1.0f, 0.95f),  ccc4f(0.45f, 0.98f, 0.68f, 0.95f),
+            ccc4f(0.72f, 0.40f, 1.0f, 0.95f),  ccc4f(1.0f, 0.35f, 0.35f, 0.95f),
+            ccc4f(1.0f, 0.78f, 0.25f, 0.95f),  ccc4f(0.35f, 1.0f, 0.95f, 0.95f),
+            ccc4f(1.0f, 0.55f, 0.85f, 0.95f),  ccc4f(0.75f, 0.95f, 0.35f, 0.95f),
+            ccc4f(0.95f, 0.55f, 0.25f, 0.95f), ccc4f(0.55f, 0.65f, 1.0f, 0.95f)
+        };
+        constexpr size_t kPaletteSize = sizeof(kSeriesPalette) / sizeof(kSeriesPalette[0]);
+
+        struct DrawSeries {
+            std::vector<double> values;
+            ccColor4F color;
+        };
+        std::vector<DrawSeries> drawSeries;
+        for (size_t i = 0; i < gdodcd::kSkillsetCount; ++i) {
+            const auto id = static_cast<gdodcd::SkillsetId>(i);
+            if (id == gdodcd::SkillsetId::Overall || id == gdodcd::SkillsetId::Memory) continue;
+            const bool isGamemode = gdodcd::isGamemodeSkillset(id);
+            if (isGamemode && !m_showGamemodeLines) continue;
+            if (!isGamemode && !m_showSkillsetLines) continue;
+            const auto& values = optResult->gdodcd.skillsetScores[i].sliceGraph;
+            if (values.size() < 2) continue;
+            drawSeries.push_back({values, kSeriesPalette[drawSeries.size() % kPaletteSize]});
+        }
+
+        // Average line: Overall's per-slice graph, falling back to slice demand.
+        std::vector<double> avgSeries =
+            optResult->gdodcd.skillsetScores[static_cast<size_t>(gdodcd::SkillsetId::Overall)].sliceGraph;
+        if (avgSeries.empty()) {
+            avgSeries.reserve(optResult->gdodcd.slices.size());
             for (const auto& s : optResult->gdodcd.slices) {
-                series.push_back(s.sliceDemand);
+                avgSeries.push_back(s.sliceDemand);
             }
         }
 
-        if (series.size() >= 2) {
+        if (avgSeries.size() >= 2) {
             double maxVal = 1.0;
-            for (double v : series) {
+            for (double v : avgSeries) {
                 maxVal = std::max(maxVal, v);
             }
-
-            auto curveNode = CCDrawNode::create();
-            const size_t n = series.size();
-            const ccColor4F lineCol = (m_selectedGraphSkill == gdodcd::SkillsetId::Overall)
-                ? ccc4f(0.35f, 0.85f, 1.0f, 0.95f)
-                : ccc4f(0.45f, 0.98f, 0.68f, 0.95f);
-
-            for (size_t i = 0; i + 1 < n; ++i) {
-                const float x1 = graphX + 4.f + (static_cast<float>(i) / static_cast<float>(n - 1)) * (graphW - 8.f);
-                const float y1 = graphY + 6.f + static_cast<float>(series[i] / maxVal) * (graphH - 14.f);
-
-                const float x2 = graphX + 4.f + (static_cast<float>(i + 1) / static_cast<float>(n - 1)) * (graphW - 8.f);
-                const float y2 = graphY + 6.f + static_cast<float>(series[i + 1] / maxVal) * (graphH - 14.f);
-
-                curveNode->drawSegment({x1, y1}, {x2, y2}, 1.35f, lineCol);
+            for (const auto& ds : drawSeries) {
+                for (double v : ds.values) {
+                    maxVal = std::max(maxVal, v);
+                }
             }
-            m_rightContent->addChild(curveNode, 3);
 
-            m_activeGraphSeries = series;
+            auto yFor = [&](double v) {
+                return graphY + 6.f + static_cast<float>(std::clamp(v / maxVal, 0.0, 1.0)) * (graphH - 14.f);
+            };
+            auto xFor = [&](size_t i, size_t n) {
+                return graphX + 4.f + (static_cast<float>(i) / static_cast<float>(n - 1)) * (graphW - 8.f);
+            };
+
+            auto seriesNode = CCDrawNode::create();
+            for (const auto& ds : drawSeries) {
+                const size_t n = ds.values.size();
+                if (m_barGraph) {
+                    const float slotW = (graphW - 8.f) / static_cast<float>(n);
+                    const float halfBar = std::max(1.f, slotW * 0.8f) * 0.5f;
+                    const float baseY = graphY + 6.f;
+                    ccColor4F fill = ds.color;
+                    fill.a = 0.55f;
+                    for (size_t i = 0; i < n; ++i) {
+                        const float cx = xFor(i, n);
+                        const float top = yFor(ds.values[i]);
+                        CCPoint bar[4] = {
+                            {cx - halfBar, baseY}, {cx + halfBar, baseY},
+                            {cx + halfBar, top},   {cx - halfBar, top}
+                        };
+                        seriesNode->drawPolygon(bar, 4, fill, 0.f, ccc4f(0.f, 0.f, 0.f, 0.f));
+                    }
+                } else {
+                    for (size_t i = 0; i + 1 < n; ++i) {
+                        seriesNode->drawSegment(
+                            {xFor(i, n), yFor(ds.values[i])},
+                            {xFor(i + 1, n), yFor(ds.values[i + 1])},
+                            1.35f, ds.color);
+                    }
+                }
+            }
+            m_rightContent->addChild(seriesNode, 3);
+
+            // Average line is added after the series, so it renders on top. Black with a light outline
+            // keeps it visible on the dark background.
+            auto avgNode = CCDrawNode::create();
+            const size_t na = avgSeries.size();
+            const ccColor4F outline = ccc4f(0.92f, 0.95f, 1.0f, 0.55f);
+            const ccColor4F black = ccc4f(0.f, 0.f, 0.f, 1.f);
+            for (size_t i = 0; i + 1 < na; ++i) {
+                avgNode->drawSegment(
+                    {xFor(i, na), yFor(avgSeries[i])},
+                    {xFor(i + 1, na), yFor(avgSeries[i + 1])},
+                    3.2f, outline);
+            }
+            for (size_t i = 0; i + 1 < na; ++i) {
+                avgNode->drawSegment(
+                    {xFor(i, na), yFor(avgSeries[i])},
+                    {xFor(i + 1, na), yFor(avgSeries[i + 1])},
+                    1.9f, black);
+            }
+            m_rightContent->addChild(avgNode, 3);
+
+            m_activeGraphSeries = avgSeries;
             m_activeGraphMax = maxVal;
             if (!optResult->gdodcd.slices.empty()) {
                 m_activeGraphDurationSec = optResult->gdodcd.slices.back().endTimeSec;
@@ -958,6 +1086,24 @@ void GeoDanPopup::onSkillsetGraphSelected(CCObject* sender) {
     } else {
         m_selectedGraphSkill = clickedId;
     }
+    this->rebuildContent(m_currentResult);
+}
+
+// Gamemode lines (cube) and skillset lines (trophy) cannot both be off: the last one stays on.
+void GeoDanPopup::onCubeToggleClicked(CCObject*) {
+    if (m_showGamemodeLines && !m_showSkillsetLines) return;
+    m_showGamemodeLines = !m_showGamemodeLines;
+    this->rebuildContent(m_currentResult);
+}
+
+void GeoDanPopup::onTrophyToggleClicked(CCObject*) {
+    if (m_showSkillsetLines && !m_showGamemodeLines) return;
+    m_showSkillsetLines = !m_showSkillsetLines;
+    this->rebuildContent(m_currentResult);
+}
+
+void GeoDanPopup::onGraphStyleToggleClicked(CCObject*) {
+    m_barGraph = !m_barGraph;
     this->rebuildContent(m_currentResult);
 }
 
