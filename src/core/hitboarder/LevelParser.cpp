@@ -54,6 +54,8 @@ bool isSpikeOrHazardId(int32_t id) noexcept {
         case 144: case 145: case 177: case 178: case 179:
         case 216: case 217: case 218: case 392: case 421: case 422:
         case 458: case 459: case 720: case 1715: case 1716: case 1717: case 1718:
+        // Lethal black pit edges and wavy hazard decorations (BUG-026)
+        case 61: case 363: case 364: case 365: case 366: case 367: case 368: case 667:
         // Saws, gears, blades, fireballs, lethal monsters
         case 88: case 89: case 98: case 183: case 184: case 185:
         case 186: case 187: case 188: case 397: case 398: case 399:
@@ -89,7 +91,7 @@ bool isStandardSolidBlockId(int32_t id) noexcept {
         case 190: case 191: case 192: case 193: case 194: case 195:
         case 196: case 197: case 198: case 199: case 207: case 208:
         case 209: case 210: case 211: case 212: case 213: case 215:
-        case 219: case 220: case 243: case 244: case 247: case 248:
+        case 219: case 220: case 247: case 248:
         case 249: case 250: case 251: case 252: case 253: case 254:
         case 259: case 260: case 261: case 262: case 266: case 267:
         case 268: case 269: case 270: case 271: case 272: case 273:
