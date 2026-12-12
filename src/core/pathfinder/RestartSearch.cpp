@@ -51,10 +51,21 @@ private:
 
 } // namespace
 
+size_t countPresses(const std::vector<uint8_t>& choices) {
+    size_t presses = 0;
+    for (size_t i = 0; i < choices.size(); ++i) {
+        if (choices[i] != 0 && (i == 0 || choices[i - 1] == 0)) {
+            ++presses;
+        }
+    }
+    return presses;
+}
+
 RestartSearchResult searchWithRestarts(
     size_t decisionCount,
     const SimulateAttempt& simulate,
-    size_t maxAttempts
+    size_t maxAttempts,
+    size_t maxPresses
 ) {
     RestartSearchResult out;
     if (decisionCount == 0) {
@@ -81,10 +92,12 @@ RestartSearchResult searchWithRestarts(
         // firstMarkedDepth is the shortest marked prefix on this path (npos when none).
         constexpr size_t kNone = static_cast<size_t>(-1);
         std::vector<int32_t> nodesAt(k + 2, -1);
+        std::vector<size_t> pressesBefore(k + 2, 0); // presses in choices[0..d)
         nodesAt[0] = 0;
         size_t firstMarkedDepth = kNone;
         for (size_t d = 0; d <= k; ++d) {
             nodesAt[d + 1] = marks.child(nodesAt[d], choices[d]);
+            pressesBefore[d + 1] = pressesBefore[d] + ((choices[d] != 0 && (d == 0 || choices[d - 1] == 0)) ? 1 : 0);
             if (firstMarkedDepth == kNone && marks.marked(nodesAt[d + 1])) {
                 firstMarkedDepth = d + 1;
             }
@@ -101,6 +114,10 @@ RestartSearchResult searchWithRestarts(
             }
             if (marks.marked(marks.child(nodesAt[j], 1))) {
                 continue; // branch 1 at j is itself a marked death
+            }
+            const size_t pressAtJ = (j == 0 || choices[j - 1] == 0) ? 1 : 0;
+            if (pressesBefore[j] + pressAtJ > maxPresses) {
+                continue; // over the press budget
             }
             choices[j] = 1;
             for (size_t i = j + 1; i < decisionCount; ++i) {

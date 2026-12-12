@@ -13,6 +13,7 @@ struct SimulationParams {
     uint32_t decisionStepTicks = 6; // 25ms action step at 240 TPS
     bool useRestartSearch = true;       // restart search (default) instead of the beam
     uint32_t maxRestartAttempts = 200000;
+    uint32_t maxPresses = 200;          // least-effort search: largest press budget tried
     std::function<void(const LiveSimulationSnapshot&)> progressCallback = nullptr;
 };
 

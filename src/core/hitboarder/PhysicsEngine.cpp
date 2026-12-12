@@ -1056,7 +1056,17 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
         return geodan::pathfinder::AttemptResult{false, o.deathIndex};
     };
 
-    const auto search = geodan::pathfinder::searchWithRestarts(maxDecisions, sim, params.maxRestartAttempts);
+    // Least-effort route: raise the press budget until a route survives. The first budget
+    // that finds one gives the route with the fewest presses (within the search order).
+    geodan::pathfinder::RestartSearchResult search;
+    size_t attemptsLeft = params.maxRestartAttempts;
+    for (size_t budget = 0; budget <= params.maxPresses && attemptsLeft > 0; ++budget) {
+        search = geodan::pathfinder::searchWithRestarts(maxDecisions, sim, attemptsLeft, budget);
+        attemptsLeft -= std::min(attemptsLeft, search.attempts);
+        if (search.found) {
+            break;
+        }
+    }
 
     if (!search.found || !haveSuccess) {
         summary.status = AnalysisStatus::ImpossibleOrNoPathFound;
@@ -1077,7 +1087,8 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     summary.status = AnalysisStatus::Ok;
     {
         std::ostringstream oss;
-        oss << "Level solved by restart search (attempts=" << search.attempts << ").";
+        oss << "Level solved by restart search (presses=" << geodan::pathfinder::countPresses(search.path)
+            << ", attempts=" << search.attempts << ").";
         summary.statusMessage = oss.str();
     }
     summary.candidatePaths.push_back(CandidatePath{
