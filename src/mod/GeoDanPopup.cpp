@@ -119,7 +119,38 @@ public:
     }
 };
 
-// Trophy icon for the "Show skillsets" toggle: a cup on a stem and base. Dimmed when off.
+// Fixed colour per skillset/gamemode index, so each label matches its line.
+ccColor4F seriesColorFor(size_t idx) {
+    const float hue = std::fmod(static_cast<float>(idx) * 137.508f, 360.f);
+    const float c = 0.72f;
+    const float hp = hue / 60.f;
+    const float x = c * (1.f - std::fabs(std::fmod(hp, 2.f) - 1.f));
+    float r = 0.f, g = 0.f, b = 0.f;
+    if (hp < 1.f)      { r = c; g = x; }
+    else if (hp < 2.f) { r = x; g = c; }
+    else if (hp < 3.f) { g = c; b = x; }
+    else if (hp < 4.f) { g = x; b = c; }
+    else if (hp < 5.f) { r = x; b = c; }
+    else               { r = c; b = x; }
+    const float m = 1.f - c;
+    return ccc4f(r + m, g + m, b + m, 1.f);
+}
+
+ccColor3B toColor3B(const ccColor4F& c) {
+    return ccc3(static_cast<GLubyte>(c.r * 255.f), static_cast<GLubyte>(c.g * 255.f), static_cast<GLubyte>(c.b * 255.f));
+}
+
+// Red X over an icon when its toggle is off.
+void addDisabledX(CCNode* container, bool on) {
+    if (on) return;
+    auto x = CCDrawNode::create();
+    const ccColor4F red = ccc4f(1.f, 0.2f, 0.2f, 1.f);
+    x->drawSegment({4.f, 4.f}, {22.f, 22.f}, 2.2f, red);
+    x->drawSegment({22.f, 4.f}, {4.f, 22.f}, 2.2f, red);
+    container->addChild(x, 10);
+}
+
+// Cup icon for the "Show skillsets" toggle. Red X when off.
 CCNode* createTrophyBadge(bool on) {
     auto container = CCNode::create();
     container->setContentSize({26.f, 26.f});
@@ -133,6 +164,7 @@ CCNode* createTrophyBadge(bool on) {
     CCPoint base[4] = {{8.f, 6.f}, {18.f, 6.f}, {18.f, 3.f}, {8.f, 3.f}};
     draw->drawPolygon(base, 4, gold, 0.f, none);
     container->addChild(draw);
+    addDisabledX(container, on);
     return container;
 }
 
@@ -369,7 +401,7 @@ void GeoDanPopup::update(float dt) {
             const float rightW = m_rightContent->getContentWidth();
             const float graphX = 14.f;
             const float graphY = 22.f;
-            const float graphW = rightW - 28.f;
+            const float graphW = rightW - 56.f;
             const float graphH = 82.f;
 
             if (prog.liveViewport.has_value()) {
@@ -537,7 +569,7 @@ void GeoDanPopup::update(float dt) {
         const float rightW = m_rightContent->getContentWidth();
         const float graphX = 14.f;
         const float graphY = 22.f;
-        const float graphW = rightW - 28.f;
+        const float graphW = rightW - 56.f;
         const float graphH = 82.f;
 
         const CCPoint mouseWorld = geode::cocos::getMousePos();
@@ -738,35 +770,62 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     mainSkillLbl->setPosition({14.f, rightH - 24.f});
     m_rightContent->addChild(mainSkillLbl);
 
-    // Top-right toggle row: [graph style] [trophy: skillset lines] [cube: gamemode lines]
-    auto toggleMenu = CCMenu::create();
-    toggleMenu->setPosition({0.f, 0.f});
-    m_rightContent->addChild(toggleMenu, 10);
+    // Top-right: gameplay carries breakdown (cube). Separate from the graph.
+    auto topMenu = CCMenu::create();
+    topMenu->setPosition({0.f, 0.f});
+    m_rightContent->addChild(topMenu, 10);
+    auto breakdownBtn = CCMenuItemSpriteExtra::create(
+        createCubeButtonBadge(),
+        this,
+        menu_selector(GeoDanPopup::onGamemodesClicked)
+    );
+    breakdownBtn->setPosition({rightW - 22.f, rightH - 23.f});
+    topMenu->addChild(breakdownBtn);
+
+    // Right-edge column from the sketch: zigzag (line/bar), avg, cube face (gamemode lines), cup (skillset lines).
+    auto columnMenu = CCMenu::create();
+    columnMenu->setPosition({0.f, 0.f});
+    m_rightContent->addChild(columnMenu, 10);
+    const float colX = rightW - 16.f;
+    const float colTop = rightH - 60.f;
+    const float colStep = 32.f;
 
     auto styleBtn = CCMenuItemSpriteExtra::create(
         createGraphStyleBadge(m_barGraph),
         this,
         menu_selector(GeoDanPopup::onGraphStyleToggleClicked)
     );
-    styleBtn->setPosition({rightW - 98.f, rightH - 23.f});
-    toggleMenu->addChild(styleBtn);
+    styleBtn->setPosition({colX, colTop});
+    columnMenu->addChild(styleBtn);
+
+    auto avgLbl = CCLabelBMFont::create("avg", "chatFont.fnt");
+    avgLbl->setScale(0.62f);
+    avgLbl->setColor(m_showAverage ? ccc3(255, 255, 255) : ccc3(110, 115, 125));
+    auto avgBtn = CCMenuItemSpriteExtra::create(
+        avgLbl,
+        this,
+        menu_selector(GeoDanPopup::onAverageToggleClicked)
+    );
+    avgBtn->setPosition({colX, colTop - colStep});
+    columnMenu->addChild(avgBtn);
+
+    auto cubeFace = createCubeButtonBadge();
+    addDisabledX(cubeFace, m_showGamemodeLines);
+    auto gamemodeBtn = CCMenuItemSpriteExtra::create(
+        cubeFace,
+        this,
+        menu_selector(GeoDanPopup::onCubeToggleClicked)
+    );
+    gamemodeBtn->setPosition({colX, colTop - 2.f * colStep});
+    columnMenu->addChild(gamemodeBtn);
 
     auto trophyBtn = CCMenuItemSpriteExtra::create(
         createTrophyBadge(m_showSkillsetLines),
         this,
         menu_selector(GeoDanPopup::onTrophyToggleClicked)
     );
-    trophyBtn->setPosition({rightW - 60.f, rightH - 23.f});
-    toggleMenu->addChild(trophyBtn);
-
-    auto cubeBtn = CCMenuItemSpriteExtra::create(
-        createCubeButtonBadge(),
-        this,
-        menu_selector(GeoDanPopup::onCubeToggleClicked)
-    );
-    cubeBtn->setPosition({rightW - 22.f, rightH - 23.f});
-    cubeBtn->setOpacity(m_showGamemodeLines ? 255 : 90);
-    toggleMenu->addChild(cubeBtn);
+    trophyBtn->setPosition({colX, colTop - 3.f * colStep});
+    columnMenu->addChild(trophyBtn);
 
     // =========================================================================
     // RIGHT PANE: Horizontal Skillset Scrollbar (Skillsets ONLY — Gamemodes & Memory excluded)
@@ -797,7 +856,7 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
 
     const float scrollX = 14.f;
     const float scrollY = 122.f;
-    const float scrollW = rightW - 28.f;
+    const float scrollW = rightW - 56.f;
     const float scrollH = 112.f;
 
     auto scrollBg = CCLayerColor::create({15, 18, 28, 120}, scrollW, scrollH);
@@ -827,7 +886,6 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
 
         const auto& bar = orderedSkills[idx];
         const bool isFeatured = hasValid && (bar.score > 0.1);
-        const bool isSelectedGraph = hasValid && (m_selectedGraphSkill == bar.id);
 
         const float itemX = 6.f + static_cast<float>(col) * colWidth;
         const float itemY = scrollH - 12.f - static_cast<float>(row) * 21.f;
@@ -839,10 +897,8 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
         auto itemLbl = CCLabelBMFont::create(entryStr.c_str(), "chatFont.fnt");
         itemLbl->limitLabelWidth(colWidth - 8.f, 0.68f, 0.35f);
 
-        if (isSelectedGraph) {
-            itemLbl->setColor({110, 225, 255});
-        } else if (isFeatured) {
-            itemLbl->setColor({255, 255, 255});
+        if (isFeatured) {
+            itemLbl->setColor(toColor3B(seriesColorFor(static_cast<size_t>(bar.id))));
         } else {
             itemLbl->setColor({115, 120, 130});
             itemLbl->setOpacity(155);
@@ -875,7 +931,7 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     // =========================================================================
     const float graphX = 14.f;
     const float graphY = 22.f;
-    const float graphW = rightW - 28.f;
+    const float graphW = rightW - 56.f;
     const float graphH = 82.f;
 
     auto graphBox = CCLayerColor::create({16, 20, 32, 185}, graphW, graphH);
@@ -922,15 +978,6 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
         m_rightContent->addChild(m_timeAnalyzeLbl, 4);
     } else if (hasValid) {
         // Every visible gamemode and skillset series, drawn as lines or bars.
-        static const ccColor4F kSeriesPalette[] = {
-            ccc4f(0.32f, 0.78f, 1.0f, 0.95f),  ccc4f(0.45f, 0.98f, 0.68f, 0.95f),
-            ccc4f(0.72f, 0.40f, 1.0f, 0.95f),  ccc4f(1.0f, 0.35f, 0.35f, 0.95f),
-            ccc4f(1.0f, 0.78f, 0.25f, 0.95f),  ccc4f(0.35f, 1.0f, 0.95f, 0.95f),
-            ccc4f(1.0f, 0.55f, 0.85f, 0.95f),  ccc4f(0.75f, 0.95f, 0.35f, 0.95f),
-            ccc4f(0.95f, 0.55f, 0.25f, 0.95f), ccc4f(0.55f, 0.65f, 1.0f, 0.95f)
-        };
-        constexpr size_t kPaletteSize = sizeof(kSeriesPalette) / sizeof(kSeriesPalette[0]);
-
         struct DrawSeries {
             std::vector<double> values;
             ccColor4F color;
@@ -944,7 +991,7 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
             if (!isGamemode && !m_showSkillsetLines) continue;
             const auto& values = optResult->gdodcd.skillsetScores[i].sliceGraph;
             if (values.size() < 2) continue;
-            drawSeries.push_back({values, kSeriesPalette[drawSeries.size() % kPaletteSize]});
+            drawSeries.push_back({values, seriesColorFor(i)});
         }
 
         // Average line: Overall's per-slice graph, falling back to slice demand.
@@ -1004,25 +1051,19 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
             }
             m_rightContent->addChild(seriesNode, 3);
 
-            // Average line is added after the series, so it renders on top. Black with a light outline
-            // keeps it visible on the dark background.
-            auto avgNode = CCDrawNode::create();
-            const size_t na = avgSeries.size();
-            const ccColor4F outline = ccc4f(0.92f, 0.95f, 1.0f, 0.55f);
-            const ccColor4F black = ccc4f(0.f, 0.f, 0.f, 1.f);
-            for (size_t i = 0; i + 1 < na; ++i) {
-                avgNode->drawSegment(
-                    {xFor(i, na), yFor(avgSeries[i])},
-                    {xFor(i + 1, na), yFor(avgSeries[i + 1])},
-                    3.2f, outline);
+            // Average line: hidden unless the "avg" button is on. Thin, drawn above the series.
+            if (m_showAverage) {
+                auto avgNode = CCDrawNode::create();
+                const size_t na = avgSeries.size();
+                const ccColor4F avgCol = ccc4f(1.f, 1.f, 1.f, 0.9f);
+                for (size_t i = 0; i + 1 < na; ++i) {
+                    avgNode->drawSegment(
+                        {xFor(i, na), yFor(avgSeries[i])},
+                        {xFor(i + 1, na), yFor(avgSeries[i + 1])},
+                        1.4f, avgCol);
+                }
+                m_rightContent->addChild(avgNode, 4);
             }
-            for (size_t i = 0; i + 1 < na; ++i) {
-                avgNode->drawSegment(
-                    {xFor(i, na), yFor(avgSeries[i])},
-                    {xFor(i + 1, na), yFor(avgSeries[i + 1])},
-                    1.9f, black);
-            }
-            m_rightContent->addChild(avgNode, 3);
 
             m_activeGraphSeries = avgSeries;
             m_activeGraphMax = maxVal;
@@ -1093,6 +1134,11 @@ void GeoDanPopup::onSkillsetGraphSelected(CCObject* sender) {
 void GeoDanPopup::onCubeToggleClicked(CCObject*) {
     if (m_showGamemodeLines && !m_showSkillsetLines) return;
     m_showGamemodeLines = !m_showGamemodeLines;
+    this->rebuildContent(m_currentResult);
+}
+
+void GeoDanPopup::onAverageToggleClicked(CCObject*) {
+    m_showAverage = !m_showAverage;
     this->rebuildContent(m_currentResult);
 }
 

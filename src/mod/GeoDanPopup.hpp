@@ -35,6 +35,7 @@ protected:
     bool m_showGamemodeLines = true;
     bool m_showSkillsetLines = true;
     bool m_barGraph = false;
+    bool m_showAverage = false;
 
     bool m_isAnalyzing = false;
     float m_analyzeElapsedSec = 0.f;
@@ -49,6 +50,7 @@ protected:
     void onSkillsetGraphSelected(cocos2d::CCObject* sender);
     void onCubeToggleClicked(cocos2d::CCObject* sender);
     void onTrophyToggleClicked(cocos2d::CCObject* sender);
+    void onAverageToggleClicked(cocos2d::CCObject* sender);
     void onGraphStyleToggleClicked(cocos2d::CCObject* sender);
 
     static std::string extractDecompressedLevelString(GJGameLevel* level);
