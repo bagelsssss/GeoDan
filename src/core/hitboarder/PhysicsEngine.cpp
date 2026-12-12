@@ -1,4 +1,5 @@
 #include "PhysicsEngine.hpp"
+#include "../pathfinder/RestartSearch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -810,17 +811,10 @@ bool PhysicsEngine::stepTick(
     return true;
 }
 
-void PhysicsEngine::solveLevel(
-    HitboarderSummary& summary,
-    const SimulationParams& params
-) {
-    summary.candidatePaths.clear();
+namespace {
 
-    const double maxBorderW = maxWidthOf(std::span<BorderBox>(summary.borders));
-    const double maxPortalW = maxWidthOf(std::span<PortalObject>(summary.portals));
-    const double maxInterW = maxWidthOf(std::span<InteractiveObject>(summary.interactives));
-
-    // Stage 8: Resolve static/initial Group Move & Toggle triggers onto borders
+// Stage 8: resolve static/initial group move and toggle triggers onto borders.
+void applyStaticTriggers(HitboarderSummary& summary) {
     for (const auto& trig : summary.interactives) {
         if (trig.targetGroupId <= 0) continue;
         if (trig.kind == InteractiveKind::ToggleTrigger && !trig.toggleActivate) {
@@ -842,6 +836,280 @@ void PhysicsEngine::solveLevel(
             }
         }
     }
+}
+
+// Marks each border the given paths pass near (clearance and reachability).
+void annotateReachability(
+    HitboarderSummary& summary,
+    const std::vector<BeamBranch>& paths,
+    double maxBorderW
+) {
+    for (const auto& branch : paths) {
+        for (const auto& st : branch.timeline) {
+            const AABB outer = st.outerHitbox();
+            auto [cBegin, cEnd] = rangeOverlappingX(std::span<BorderBox>(summary.borders), outer.minX - 60.0, outer.maxX + 60.0, maxBorderW);
+            for (auto it = cBegin; it != cEnd; ++it) {
+                const double dx = std::max({0.0, it->bounds.minX - outer.maxX, outer.minX - it->bounds.maxX});
+                const double dy = std::max({0.0, it->bounds.minY - outer.maxY, outer.minY - it->bounds.maxY});
+                const double dist = std::hypot(dx, dy);
+                it->minPlayerClearance = std::min(it->minPlayerClearance, dist);
+                if (dist <= 45.0) {
+                    it->isReachable = true;
+                }
+            }
+        }
+    }
+}
+
+// Everything a replay needs that does not change between attempts.
+struct RestartContext {
+    const HitboarderSummary& summary;
+    const SimulationParams& params;
+    PlayerState initial;
+    double targetEndX = 0.0;
+    uint32_t maxTicks = 0;
+    double maxBorderW = 0.0;
+    double maxPortalW = 0.0;
+    double maxInterW = 0.0;
+};
+
+struct ReplayOutcome {
+    bool reachedEnd = false;
+    size_t deathIndex = 0;   // decision at which the player died (or ran out of time)
+    BeamBranch branch;       // the replayed path up to the death or the end
+};
+
+// Replays decisions from the level start. decisions[i] != 0 means holding during decision i.
+// Each decision covers params.decisionStepTicks ticks. Deterministic in decisions[0..death].
+ReplayOutcome replayDecisions(const RestartContext& ctx, const std::vector<uint8_t>& decisions) {
+    ReplayOutcome out;
+    BeamBranch& b = out.branch;
+    b.state = ctx.initial;
+    b.timeline.push_back(ctx.initial);
+
+    const uint32_t decisionTicks = std::max<uint32_t>(1, ctx.params.decisionStepTicks);
+    const std::span<const BorderBox> allBorders(ctx.summary.borders);
+    const std::span<const PortalObject> allPortals(ctx.summary.portals);
+    const std::span<const InteractiveObject> allInteractives(ctx.summary.interactives);
+    bool prevHolding = false;
+
+    for (size_t i = 0; i < decisions.size(); ++i) {
+        if (b.state.tick >= ctx.maxTicks) {
+            out.deathIndex = i; // out of time: treated as a dead end
+            return out;
+        }
+
+        const double winMinX = b.state.x - 45.0;
+        const double winMaxX = b.state.x + 280.0;
+        auto [bBegin, bEnd] = rangeOverlappingX(allBorders, winMinX, winMaxX, ctx.maxBorderW);
+        auto [pBegin, pEnd] = rangeOverlappingX(allPortals, winMinX, winMaxX, ctx.maxPortalW);
+        auto [iBegin, iEnd] = rangeOverlappingX(allInteractives, winMinX, winMaxX, ctx.maxInterW);
+        const std::span<const BorderBox> localBorders(bBegin, bEnd);
+        const std::span<const PortalObject> localPortals(pBegin, pEnd);
+        const std::span<const InteractiveObject> localInteractives(iBegin, iEnd);
+
+        double localCeiling = std::max(ctx.params.ceilingY, 330.0);
+        for (const auto& bb : localBorders) {
+            if (bb.kind == BorderKind::RedLethal) continue;
+            if (bb.bounds.maxY + 120.0 > localCeiling) {
+                localCeiling = bb.bounds.maxY + 120.0;
+            }
+        }
+        if (b.state.verticalTravelDir != 0) {
+            localCeiling = std::max(localCeiling, 20000.0);
+        }
+
+        const bool holdNow = decisions[i] != 0;
+        double minClearanceInStep = 1e9;
+
+        for (uint32_t s = 0; s < decisionTicks; ++s) {
+            const bool clickNow = (s == 0) && holdNow && !prevHolding;
+            bool triggeredOrb = false;
+            bool gotCoin = false;
+            double nearestDist = 1e9;
+
+            if (!PhysicsEngine::stepTick(
+                b.state, holdNow, clickNow,
+                localBorders, localPortals, localInteractives,
+                ctx.params.floorY, localCeiling,
+                triggeredOrb, gotCoin, nearestDist)) {
+                out.deathIndex = i;
+                return out;
+            }
+
+            minClearanceInStep = std::min(minClearanceInStep, nearestDist);
+            if (gotCoin) {
+                b.collectedCoin = true;
+            }
+
+            if (clickNow) {
+                b.clickCount += 1;
+                b.strain += 1.0;
+
+                const double vxNow = std::max(250.0, speedUnitsPerSec(b.state.speed));
+                const double safeClearance = std::clamp(nearestDist, 6.0, 65.0);
+                double estWindowMs = (safeClearance / vxNow) * 1000.0;
+                if (triggeredOrb) {
+                    estWindowMs *= 0.85;
+                }
+                estWindowMs = std::clamp(estWindowMs, 4.1667, 150.0);
+
+                b.inputWindows.push_back(InputWindow{
+                    .startTick = b.state.tick,
+                    .endTick = b.state.tick,
+                    .timeSec = b.state.timeSec,
+                    .x = b.state.x,
+                    .gamemode = b.state.gamemode,
+                    .isHoldAction = true,
+                    .isOrbOrPad = triggeredOrb,
+                    .validTickSpan = std::max<uint32_t>(1, static_cast<uint32_t>(std::round(estWindowMs / (kDt * 1000.0)))),
+                    .windowDurationMs = estWindowMs,
+                    .rollingCps = 0.0,
+                    .nearestHazardDist = nearestDist
+                });
+            }
+
+            if (b.timeline.empty() || (b.state.tick - b.timeline.back().tick) >= 12) {
+                b.timeline.push_back(b.state);
+            }
+            if (b.state.x >= ctx.targetEndX) {
+                break;
+            }
+        }
+
+        if (b.state.gamemode == Gamemode::Ship ||
+            b.state.gamemode == Gamemode::Wave ||
+            b.state.gamemode == Gamemode::UFO) {
+            b.strain += std::abs(b.state.y - 150.0) * 0.0015;
+        }
+        if (minClearanceInStep < 25.0) {
+            b.strain += (25.0 - minClearanceInStep) * 0.02;
+        }
+        prevHolding = holdNow;
+
+        if (b.state.x >= ctx.targetEndX) {
+            out.reachedEnd = true;
+            return out;
+        }
+    }
+
+    out.deathIndex = decisions.empty() ? 0 : decisions.size() - 1; // ran out of decisions
+    return out;
+}
+
+} // namespace
+
+// Restart search solver: each attempt replays the level from the start, with one
+// hold/release decision per decisionStepTicks. A death marks its trajectory impossible.
+void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& params) {
+    summary.candidatePaths.clear();
+    applyStaticTriggers(summary);
+
+    const double maxBorderW = maxWidthOf(std::span<const BorderBox>(summary.borders));
+    const double maxPortalW = maxWidthOf(std::span<const PortalObject>(summary.portals));
+    const double maxInterW = maxWidthOf(std::span<const InteractiveObject>(summary.interactives));
+
+    // Floor: the top of the solid block under the start (x 0..30), if any. Otherwise params.floorY.
+    // The start then sits on that top instead of inside the block.
+    SimulationParams local = params;
+    double groundTop = -1e9;
+    for (const auto& b : summary.borders) {
+        if (b.kind != BorderKind::BlueSolid && b.kind != BorderKind::BlueHBlockSolid) continue;
+        if (b.bounds.maxX > 0.0 && b.bounds.minX < 30.0 && b.bounds.maxY <= 60.0 && b.bounds.maxY > groundTop) {
+            groundTop = b.bounds.maxY;
+        }
+    }
+    if (groundTop > -1e8) {
+        local.floorY = groundTop;
+    }
+
+    const double targetEndX = std::max(300.0, summary.metadata.maxObjectX + 60.0);
+    const uint32_t maxTicks = static_cast<uint32_t>(
+        std::min(240000.0, (targetEndX / 250.0) * kTickRate + 720.0)
+    );
+
+    PlayerState initial{};
+    initial.x = 0.0;
+    initial.y = local.floorY + (summary.metadata.startsMini ? 9.0 : 15.0);
+    initial.gamemode = summary.metadata.startingGamemode;
+    initial.speed = summary.metadata.startingSpeed;
+    initial.isMini = summary.metadata.startsMini;
+    initial.gravityFlipped = summary.metadata.startsFlippedGravity;
+    initial.isDual = summary.metadata.startsDual;
+    initial.isGrounded = !initial.gravityFlipped;
+
+    const RestartContext ctx{summary, local, initial, targetEndX, maxTicks, maxBorderW, maxPortalW, maxInterW};
+    const uint32_t decisionTicks = std::max<uint32_t>(1, params.decisionStepTicks);
+    const size_t maxDecisions = maxTicks / decisionTicks + 2;
+
+    ReplayOutcome success;
+    bool haveSuccess = false;
+    double furthestX = 0.0;
+    const geodan::pathfinder::SimulateAttempt sim = [&](const std::vector<uint8_t>& choices) {
+        ReplayOutcome o = replayDecisions(ctx, choices);
+        furthestX = std::max(furthestX, o.branch.state.x);
+        if (o.reachedEnd) {
+            success = std::move(o);
+            haveSuccess = true;
+            return geodan::pathfinder::AttemptResult{true, 0};
+        }
+        return geodan::pathfinder::AttemptResult{false, o.deathIndex};
+    };
+
+    const auto search = geodan::pathfinder::searchWithRestarts(maxDecisions, sim, params.maxRestartAttempts);
+
+    if (!search.found || !haveSuccess) {
+        summary.status = AnalysisStatus::ImpossibleOrNoPathFound;
+        std::ostringstream oss;
+        oss << "No route found by restart search (attempts=" << search.attempts
+            << ", impossible marks=" << search.impossibleMarks
+            << ", furthest X=" << static_cast<int>(furthestX)
+            << "/" << static_cast<int>(targetEndX) << ").";
+        summary.statusMessage = oss.str();
+        return;
+    }
+
+    std::vector<BeamBranch> paths;
+    paths.push_back(std::move(success.branch));
+    annotateReachability(summary, paths, maxBorderW);
+
+    const BeamBranch& route = paths.front();
+    summary.status = AnalysisStatus::Ok;
+    {
+        std::ostringstream oss;
+        oss << "Level solved by restart search (attempts=" << search.attempts << ").";
+        summary.statusMessage = oss.str();
+    }
+    summary.candidatePaths.push_back(CandidatePath{
+        .pathId = 0,
+        .reachesEnd = true,
+        .collectsCoin = route.collectedCoin,
+        .isLikelySecretWay = false,
+        .usedTriggerBypass = false,
+        .totalStrain = route.strain,
+        .peakCps = 0.0,
+        .averageCps = 0.0,
+        .timeline = route.timeline,
+        .inputWindows = route.inputWindows
+    });
+}
+
+void PhysicsEngine::solveLevel(
+    HitboarderSummary& summary,
+    const SimulationParams& params
+) {
+    if (params.useRestartSearch) {
+        solveWithRestartSearch(summary, params);
+        return;
+    }
+
+    summary.candidatePaths.clear();
+
+    const double maxBorderW = maxWidthOf(std::span<BorderBox>(summary.borders));
+    const double maxPortalW = maxWidthOf(std::span<PortalObject>(summary.portals));
+    const double maxInterW = maxWidthOf(std::span<InteractiveObject>(summary.interactives));
+
+    applyStaticTriggers(summary);
 
     const double targetEndX = std::max(300.0, summary.metadata.maxObjectX + 60.0);
     const uint32_t maxTicks = static_cast<uint32_t>(
@@ -1167,21 +1435,7 @@ void PhysicsEngine::solveLevel(
         completed.resize(6);
     }
 
-    for (const auto& branch : completed) {
-        for (const auto& st : branch.timeline) {
-            const AABB outer = st.outerHitbox();
-            auto [cBegin, cEnd] = rangeOverlappingX(std::span<BorderBox>(summary.borders), outer.minX - 60.0, outer.maxX + 60.0, maxBorderW);
-            for (auto it = cBegin; it != cEnd; ++it) {
-                const double dx = std::max({0.0, it->bounds.minX - outer.maxX, outer.minX - it->bounds.maxX});
-                const double dy = std::max({0.0, it->bounds.minY - outer.maxY, outer.minY - it->bounds.maxY});
-                const double dist = std::hypot(dx, dy);
-                it->minPlayerClearance = std::min(it->minPlayerClearance, dist);
-                if (dist <= 45.0) {
-                    it->isReachable = true;
-                }
-            }
-        }
-    }
+    annotateReachability(summary, completed, maxBorderW);
 
     for (uint32_t i = 0; i < completed.size(); ++i) {
         summary.candidatePaths.push_back(CandidatePath{

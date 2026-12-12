@@ -1,6 +1,6 @@
 #include "RestartSearch.hpp"
 
-#include <set>
+#include <algorithm>
 
 namespace geodan::pathfinder {
 
@@ -8,15 +8,46 @@ namespace {
 
 using Trajectory = std::vector<uint8_t>;
 
-// True when some marked trajectory is a prefix of candidate (so it is doomed).
-bool isDoomed(const Trajectory& candidate, const std::set<Trajectory>& marks) {
-    for (size_t len = 1; len <= candidate.size(); ++len) {
-        if (marks.count(Trajectory(candidate.begin(), candidate.begin() + static_cast<std::ptrdiff_t>(len)))) {
-            return true;
+// Prefix tree of marked trajectories. A node is marked when the trajectory that
+// ends there was a death. Any extension of a marked node is doomed.
+class MarkTrie {
+public:
+    MarkTrie() : nodes_(1) {}
+
+    void insert(const Trajectory& t) {
+        int32_t node = 0;
+        for (uint8_t c : t) {
+            if (nodes_[static_cast<size_t>(node)].child[c] < 0) {
+                nodes_[static_cast<size_t>(node)].child[c] = static_cast<int32_t>(nodes_.size());
+                nodes_.push_back(Node{});
+            }
+            node = nodes_[static_cast<size_t>(node)].child[c];
+        }
+        Node& end = nodes_[static_cast<size_t>(node)];
+        if (!end.marked) {
+            end.marked = true;
+            ++count_;
         }
     }
-    return false;
-}
+
+    int32_t child(int32_t node, uint8_t c) const {
+        return node < 0 ? -1 : nodes_[static_cast<size_t>(node)].child[c];
+    }
+
+    bool marked(int32_t node) const {
+        return node >= 0 && nodes_[static_cast<size_t>(node)].marked;
+    }
+
+    size_t count() const { return count_; }
+
+private:
+    struct Node {
+        int32_t child[2] = {-1, -1};
+        bool marked = false;
+    };
+    std::vector<Node> nodes_;
+    size_t count_ = 0;
+};
 
 } // namespace
 
@@ -32,7 +63,7 @@ RestartSearchResult searchWithRestarts(
     }
 
     Trajectory choices(decisionCount, 0);
-    std::set<Trajectory> marks;
+    MarkTrie marks;
 
     while (out.attempts < maxAttempts) {
         ++out.attempts;
@@ -40,12 +71,24 @@ RestartSearchResult searchWithRestarts(
         if (r.reachedEnd) {
             out.found = true;
             out.path = choices;
-            out.impossibleMarks = marks.size();
-            return out;
+            break;
         }
 
-        const size_t k = r.deathIndex < decisionCount ? r.deathIndex : decisionCount - 1;
+        const size_t k = std::min(r.deathIndex, decisionCount - 1);
         marks.insert(Trajectory(choices.begin(), choices.begin() + static_cast<std::ptrdiff_t>(k + 1)));
+
+        // Walk the current path through the trie once. nodesAt[d] is the node after d decisions.
+        // firstMarkedDepth is the shortest marked prefix on this path (npos when none).
+        constexpr size_t kNone = static_cast<size_t>(-1);
+        std::vector<int32_t> nodesAt(k + 2, -1);
+        nodesAt[0] = 0;
+        size_t firstMarkedDepth = kNone;
+        for (size_t d = 0; d <= k; ++d) {
+            nodesAt[d + 1] = marks.child(nodesAt[d], choices[d]);
+            if (firstMarkedDepth == kNone && marks.marked(nodesAt[d + 1])) {
+                firstMarkedDepth = d + 1;
+            }
+        }
 
         // Backtrack to the latest decision (at or before k) that can still take branch 1.
         bool moved = false;
@@ -53,10 +96,11 @@ RestartSearchResult searchWithRestarts(
             if (choices[j] == 1) {
                 continue;
             }
-            Trajectory candidate(choices.begin(), choices.begin() + static_cast<std::ptrdiff_t>(j));
-            candidate.push_back(1);
-            if (isDoomed(candidate, marks)) {
-                continue;
+            if (firstMarkedDepth != kNone && firstMarkedDepth <= j) {
+                continue; // the prefix before j is already doomed
+            }
+            if (marks.marked(marks.child(nodesAt[j], 1))) {
+                continue; // branch 1 at j is itself a marked death
             }
             choices[j] = 1;
             for (size_t i = j + 1; i < decisionCount; ++i) {
@@ -70,7 +114,7 @@ RestartSearchResult searchWithRestarts(
         }
     }
 
-    out.impossibleMarks = marks.size();
+    out.impossibleMarks = marks.count();
     return out;
 }
 

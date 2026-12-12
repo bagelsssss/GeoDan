@@ -11,6 +11,8 @@ struct SimulationParams {
     double ceilingY = 300.0;
     uint32_t beamWidth = 256; // Fixed. Not user-configurable.
     uint32_t decisionStepTicks = 6; // 25ms action step at 240 TPS
+    bool useRestartSearch = true;       // restart search (default) instead of the beam
+    uint32_t maxRestartAttempts = 200000;
     std::function<void(const LiveSimulationSnapshot&)> progressCallback = nullptr;
 };
 
