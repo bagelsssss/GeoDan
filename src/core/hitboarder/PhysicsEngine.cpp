@@ -6,6 +6,9 @@
 #include <utility>
 #include <cmath>
 #include <sstream>
+#include <span>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace geodan::hitboarder {
@@ -38,6 +41,7 @@ struct BeamBranch {
     uint32_t clickCount = 0;
     bool collectedCoin = false;
     bool usedTriggerBypass = false;
+    bool feasible = true;
     std::vector<PlayerState> timeline;
     std::vector<InputWindow> inputWindows;
 };
@@ -783,6 +787,223 @@ bool PhysicsEngine::stepTick(
     return true;
 }
 
+namespace {
+
+// Exact feasibility for a normal-speed, cube-only section of the level.
+// Grounded states sit at exact surface heights, and a jump arc from a surface is fully determined
+// by the tick it leaves. Each arc is simulated with stepTick, so collisions and landings match the beam.
+// A state is feasible when some sequence of jumps reaches the section end. Mid-air orb or pad
+// triggers are treated as feasible (uncertain), so the check stays permissive. It only guides ranking.
+class CubeReachability {
+public:
+    static CubeReachability build(const HitboarderSummary& summary, const SimulationParams& params, double targetEndX) {
+        CubeReachability r;
+        r.m_summary = &summary;
+        r.m_params = params;
+        const auto& md = summary.metadata;
+        if (md.startingGamemode != Gamemode::Cube || md.startingSpeed != SpeedTier::Normal1x ||
+            md.startsMini || md.startsFlippedGravity || md.startsDual) {
+            return r;
+        }
+
+        double endX = targetEndX;
+        for (const auto& p : summary.portals) {
+            if (p.kind != PortalKind::None && p.kind != PortalKind::ModeCube) {
+                endX = std::min(endX, p.bounds.minX);
+            }
+        }
+
+        const double vx = speedUnitsPerSec(SpeedTier::Normal1x);
+        const uint32_t endTick = static_cast<uint32_t>(std::ceil(endX / (vx * kDt)));
+        if (endTick == 0) return r;
+
+        r.m_endTick = endTick;
+        r.m_enabled = true;
+        return r;
+    }
+
+    bool feasible(const PlayerState& s) const {
+        if (!m_enabled || s.tick >= m_endTick) return true;
+        if (s.gamemode != Gamemode::Cube || s.speed != SpeedTier::Normal1x ||
+            s.isMini || s.gravityFlipped || s.isDual) {
+            return true;
+        }
+        if (s.isGrounded) return grounded(s.tick, s.y);
+        PlayerState c = s;
+        return resolve(c, 1);
+    }
+
+private:
+    struct LocalSpans {
+        std::span<const BorderBox> borders;
+        std::span<const PortalObject> portals;
+        std::span<const InteractiveObject> interactives;
+        double ceilingY = 330.0;
+    };
+
+    // Same windows and ceiling rule as the beam search, so collisions match.
+    LocalSpans spansAt(double x) const {
+        const auto& sum = *m_summary;
+        const double winMinX = x - 45.0;
+        const double winMaxX = x + 280.0;
+
+        auto bBegin = std::lower_bound(sum.borders.begin(), sum.borders.end(), winMinX,
+            [](const BorderBox& b, double v) { return b.bounds.maxX < v; });
+        auto bEnd = std::upper_bound(bBegin, sum.borders.end(), winMaxX,
+            [](double v, const BorderBox& b) { return v < b.bounds.minX; });
+        auto pBegin = std::lower_bound(sum.portals.begin(), sum.portals.end(), winMinX,
+            [](const PortalObject& p, double v) { return p.bounds.maxX < v; });
+        auto pEnd = std::upper_bound(pBegin, sum.portals.end(), winMaxX,
+            [](double v, const PortalObject& p) { return v < p.bounds.minX; });
+        auto iBegin = std::lower_bound(sum.interactives.begin(), sum.interactives.end(), winMinX,
+            [](const InteractiveObject& o, double v) { return o.bounds.maxX < v; });
+        auto iEnd = std::upper_bound(iBegin, sum.interactives.end(), winMaxX,
+            [](double v, const InteractiveObject& o) { return v < o.bounds.minX; });
+
+        LocalSpans out;
+        out.borders = std::span<const BorderBox>(bBegin, bEnd);
+        out.portals = std::span<const PortalObject>(pBegin, pEnd);
+        out.interactives = std::span<const InteractiveObject>(iBegin, iEnd);
+        out.ceilingY = std::max(m_params.ceilingY, 330.0);
+        for (const auto& b : out.borders) {
+            if (b.bounds.maxY + 120.0 > out.ceilingY) out.ceilingY = b.bounds.maxY + 120.0;
+        }
+        return out;
+    }
+
+    // One tick of exact physics. 0 dead, 1 airborne, 2 grounded, 3 orb or pad touched (uncertain).
+    int advance(PlayerState& st, bool click) const {
+        const LocalSpans sp = spansAt(st.x);
+        bool orb = false;
+        bool coin = false;
+        double hazard = 1e9;
+        const bool alive = PhysicsEngine::stepTick(st, false, click, sp.borders, sp.portals, sp.interactives,
+                                                   m_params.floorY, sp.ceilingY, orb, coin, hazard);
+        if (!alive) return 0;
+        if (orb) return 3;
+        return st.isGrounded ? 2 : 1;
+    }
+
+    // Resolves a state that came out of advance() with the given status.
+    bool resolve(PlayerState& s, int status) const {
+        for (int guard = 0; guard < 1200; ++guard) {
+            if (status == 0) return false;
+            if (status == 3) return true;
+            if (s.tick >= m_endTick) return true;
+            if (status == 2) return grounded(s.tick, s.y);
+            status = advance(s, false);
+        }
+        return true;
+    }
+
+    PlayerState groundedState(uint32_t t, double y) const {
+        PlayerState s{};
+        s.tick = t;
+        s.timeSec = static_cast<double>(t) * kDt;
+        s.x = speedUnitsPerSec(SpeedTier::Normal1x) * kDt * static_cast<double>(t);
+        s.y = y;
+        s.vy = 0.0;
+        s.gamemode = Gamemode::Cube;
+        s.speed = SpeedTier::Normal1x;
+        s.isGrounded = true;
+        return s;
+    }
+
+    // True when a grounded cube at (t, y) can reach the section end. Walks along a surface are
+    // iterated, and each jump arc recurses into the state it lands on.
+    bool grounded(uint32_t t0, double y0) const {
+        auto keyOf = [](uint32_t t, double y) {
+            return static_cast<uint64_t>(t) * 2000000ULL + static_cast<uint64_t>(std::llround(y * 100.0) + 1000000);
+        };
+
+        std::vector<uint64_t> chain;
+        bool value = false;
+        uint32_t t = t0;
+        double y = y0;
+        while (true) {
+            if (t >= m_endTick) {
+                value = true;
+                break;
+            }
+            const uint64_t key = keyOf(t, y);
+            if (auto it = m_memo.find(key); it != m_memo.end()) {
+                value = it->second;
+                break;
+            }
+            chain.push_back(key);
+
+            PlayerState jump = groundedState(t, y);
+            const int jumpStatus = advance(jump, true);
+            if (resolve(jump, jumpStatus)) {
+                value = true;
+                break;
+            }
+
+            PlayerState walk = groundedState(t, y);
+            const int walkStatus = advance(walk, false);
+            if (walkStatus == 2) {
+                t = walk.tick;
+                y = walk.y;
+                continue;
+            }
+            value = resolve(walk, walkStatus);
+            break;
+        }
+
+        for (uint64_t k : chain) m_memo[k] = value;
+        return value;
+    }
+
+    bool m_enabled = false;
+    uint32_t m_endTick = 0;
+    const HitboarderSummary* m_summary = nullptr;
+    SimulationParams m_params{};
+    mutable std::unordered_map<uint64_t, bool> m_memo;
+};
+
+// Detects how a route interacts with the level: portals, orbs, pads and triggers crossed,
+// D-block modifiers crossed, and whether it looks like a cheese route.
+void annotateCandidate(CandidatePath& path, const HitboarderSummary& summary, const SimulationParams& params) {
+    std::vector<double> xs;
+    xs.reserve(path.timeline.size());
+    for (const auto& st : path.timeline) xs.push_back(st.x);
+    std::sort(xs.begin(), xs.end());
+
+    auto crosses = [&xs](const AABB& bounds) {
+        auto it = std::lower_bound(xs.begin(), xs.end(), bounds.minX);
+        return it != xs.end() && *it <= bounds.maxX;
+    };
+
+    for (const auto& p : summary.portals) {
+        if (crosses(p.bounds)) path.interactiveHits++;
+    }
+    for (const auto& o : summary.interactives) {
+        if (!crosses(o.bounds)) continue;
+        path.interactiveHits++;
+        if (o.kind == InteractiveKind::DBlockModifier) path.dBlockHits++;
+    }
+
+    // Riding outside the playable band for a sustained stretch (about 0.1 s) is out-of-bounds cheese.
+    const double ceilingLimit = std::max(params.ceilingY, 330.0) + 120.0;
+    uint32_t oobRun = 0;
+    bool oobSustained = false;
+    for (const auto& st : path.timeline) {
+        const bool outside = st.y < params.floorY - 60.0 || st.y > ceilingLimit;
+        oobRun = outside ? oobRun + 1 : 0;
+        if (oobRun >= 24) {
+            oobSustained = true;
+            break;
+        }
+    }
+
+    // Reaching the end with no inputs at all, on a level with real obstacles, is suspicious.
+    const bool noInputClear = path.reachesEnd && path.inputWindows.empty() && summary.borders.size() >= 20;
+    // Bypass paths are teleport artifacts, already flagged by usedTriggerBypass, so they are not cheese-checked.
+    path.isCheeseRoute = !path.usedTriggerBypass && (oobSustained || noInputClear);
+}
+
+} // namespace
+
 void PhysicsEngine::solveLevel(
     HitboarderSummary& summary,
     const SimulationParams& params
@@ -817,6 +1038,8 @@ void PhysicsEngine::solveLevel(
     }
 
     const double targetEndX = std::max(300.0, summary.metadata.maxObjectX + 60.0);
+    const CubeReachability reach = CubeReachability::build(summary, params, targetEndX);
+
     const uint32_t maxTicks = static_cast<uint32_t>(
         std::min(240000.0, (targetEndX / 250.0) * kTickRate + 720.0)
     );
@@ -1038,9 +1261,17 @@ void PhysicsEngine::solveLevel(
             break;
         }
 
+        for (auto& c : nextCandidates) {
+            c.feasible = reach.feasible(c.state);
+        }
+
         std::sort(nextCandidates.begin(), nextCandidates.end(),
             [](const BeamBranch& a, const BeamBranch& b) {
-                return a.strain < b.strain;
+                if (a.feasible != b.feasible) return a.feasible;
+                if (a.strain != b.strain) return a.strain < b.strain;
+                if (a.state.x != b.state.x) return a.state.x > b.state.x;
+                if (a.state.y != b.state.y) return a.state.y < b.state.y;
+                return a.state.vy < b.state.vy;
             });
 
         beam.clear();
@@ -1087,16 +1318,24 @@ void PhysicsEngine::solveLevel(
         summary.statusMessage = oss.str();
         return;
     } else {
-        const bool anyBypass = completed.front().usedTriggerBypass;
-        summary.status = anyBypass ? AnalysisStatus::LowConfidenceHeavyTriggers : AnalysisStatus::Ok;
-        summary.statusMessage = anyBypass
-            ? "Level solved at 240 TPS (with trigger-wall estimation)."
-            : "Level solved at 240 TPS.";
+        // A clean completion (no trigger bypass) is a real solution even if other
+        // beam survivors needed the fallback, so only flag when none is clean.
+        const bool hasCleanPath = std::any_of(completed.begin(), completed.end(),
+            [](const BeamBranch& b) { return !b.usedTriggerBypass; });
+        summary.status = hasCleanPath ? AnalysisStatus::Ok : AnalysisStatus::LowConfidenceHeavyTriggers;
+        summary.statusMessage = hasCleanPath
+            ? "Level solved at 240 TPS."
+            : "Level solved at 240 TPS (with trigger-wall estimation).";
     }
 
+    // Clean runs first, then lowest strain.
     std::sort(completed.begin(), completed.end(),
         [](const BeamBranch& a, const BeamBranch& b) {
-            return a.strain < b.strain;
+            if (a.usedTriggerBypass != b.usedTriggerBypass) return !a.usedTriggerBypass;
+            if (a.strain != b.strain) return a.strain < b.strain;
+            if (a.state.x != b.state.x) return a.state.x > b.state.x;
+            if (a.state.y != b.state.y) return a.state.y < b.state.y;
+            return a.state.vy < b.state.vy;
         });
 
     if (completed.size() > 6) {
@@ -1132,6 +1371,10 @@ void PhysicsEngine::solveLevel(
             .timeline = std::move(completed[i].timeline),
             .inputWindows = std::move(completed[i].inputWindows)
         });
+    }
+
+    for (auto& path : summary.candidatePaths) {
+        annotateCandidate(path, summary, params);
     }
 }
 

@@ -258,9 +258,13 @@ struct CandidatePath {
     bool collectsCoin = false;
     bool isLikelySecretWay = false;
     bool usedTriggerBypass = false;
+    bool isCheeseRoute = false;        // out-of-bounds riding, or a clear with zero inputs
     double totalStrain = 0.0;
     double peakCps = 0.0;
     double averageCps = 0.0;
+    double pathConfidence = 1.0;       // heuristic [0,1], lower for cheese, bypass, secret routes
+    uint32_t interactiveHits = 0;      // portals, orbs, pads and triggers crossed
+    uint32_t dBlockHits = 0;           // D-block modifiers crossed (detected only, not simulated)
     std::vector<PlayerState> timeline;
     std::vector<InputWindow> inputWindows;
 };

@@ -318,7 +318,8 @@ HitboarderSummary LevelParser::parseRawLevelString(
 
     // Sort spatial elements left-to-right by minX for deterministic sweep
     auto sortByMinX = [](const auto& a, const auto& b) {
-        return a.bounds.minX < b.bounds.minX;
+        if (a.bounds.minX != b.bounds.minX) return a.bounds.minX < b.bounds.minX;
+        return a.objectIndex < b.objectIndex;
     };
     std::sort(summary.borders.begin(), summary.borders.end(), sortByMinX);
     std::sort(summary.portals.begin(), summary.portals.end(), sortByMinX);

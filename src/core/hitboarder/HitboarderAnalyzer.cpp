@@ -151,27 +151,37 @@ void HitboarderAnalyzer::refineInputWindowsAndCps(
 }
 
 void HitboarderAnalyzer::detectAndRankSecretWays(HitboarderSummary& summary) {
-    if (summary.candidatePaths.size() <= 1) return;
+    if (summary.candidatePaths.empty()) return;
 
-    double maxPathClicks = 0.0;
-    for (const auto& p : summary.candidatePaths) {
-        maxPathClicks = std::max(maxPathClicks, static_cast<double>(p.inputWindows.size()));
+    if (summary.candidatePaths.size() > 1) {
+        double maxPathClicks = 0.0;
+        for (const auto& p : summary.candidatePaths) {
+            maxPathClicks = std::max(maxPathClicks, static_cast<double>(p.inputWindows.size()));
+        }
+
+        for (auto& p : summary.candidatePaths) {
+            if (maxPathClicks >= 4.0 &&
+                static_cast<double>(p.inputWindows.size()) < (0.25 * maxPathClicks)) {
+                p.isLikelySecretWay = true;
+            }
+        }
+
+        std::stable_sort(summary.candidatePaths.begin(), summary.candidatePaths.end(),
+            [](const CandidatePath& a, const CandidatePath& b) {
+                if (a.isLikelySecretWay != b.isLikelySecretWay) {
+                    return a.isLikelySecretWay < b.isLikelySecretWay;
+                }
+                return a.totalStrain < b.totalStrain;
+            });
     }
 
     for (auto& p : summary.candidatePaths) {
-        if (maxPathClicks >= 4.0 &&
-            static_cast<double>(p.inputWindows.size()) < (0.25 * maxPathClicks)) {
-            p.isLikelySecretWay = true;
-        }
+        double confidence = 1.0;
+        if (p.isCheeseRoute) confidence *= 0.4;
+        if (p.usedTriggerBypass) confidence *= 0.5;
+        if (p.isLikelySecretWay) confidence *= 0.7;
+        p.pathConfidence = confidence;
     }
-
-    std::stable_sort(summary.candidatePaths.begin(), summary.candidatePaths.end(),
-        [](const CandidatePath& a, const CandidatePath& b) {
-            if (a.isLikelySecretWay != b.isLikelySecretWay) {
-                return a.isLikelySecretWay < b.isLikelySecretWay;
-            }
-            return a.totalStrain < b.totalStrain;
-        });
 
     for (uint32_t i = 0; i < summary.candidatePaths.size(); ++i) {
         summary.candidatePaths[i].pathId = i;
