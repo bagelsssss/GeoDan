@@ -148,4 +148,25 @@ SweepHit sweepSegmentConvex(Vec2 a, Vec2 b, const ConvexPoly& poly) {
     return res;
 }
 
+ConvexPoly hazardRegion(const AABB& rect, const PlayerSizes& sizes) {
+    return growRect(rect, sizes.hazardHalf, sizes.hazardHalf);
+}
+
+ConvexPoly solidRegion(const AABB& rect, const PlayerSizes& sizes) {
+    return growRect(rect, sizes.solidHalf, sizes.solidHalf);
+}
+
+SolidContact classifySolidSweep(Vec2 a, Vec2 b, const ConvexPoly& region) {
+    if (pointInConvex(region, a)) return SolidContact::StartsInside;
+
+    SweepHit h = sweepSegmentConvex(a, b, region);
+    if (!h.hit) return SolidContact::None;
+
+    // Top face: outward normal points up (y up) and the point is falling.
+    constexpr double kMinUpCos = 0.7071; // within 45 degrees of straight up
+    const bool falling = (b.y - a.y) < 0.0;
+    if (falling && h.normal.y >= kMinUpCos) return SolidContact::Landing;
+    return SolidContact::Crash;
+}
+
 } // namespace geodan::boarder

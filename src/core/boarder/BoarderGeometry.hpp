@@ -52,4 +52,28 @@ bool pointInConvex(const ConvexPoly& poly, Vec2 p);
 // Sweep the point segment a -> b against a convex region.
 SweepHit sweepSegmentConvex(Vec2 a, Vec2 b, const ConvexPoly& poly);
 
+// Player collision sizes. Hazards use the full player box; solids use a smaller
+// inner square, so grazing a block's corner can be safe while a hazard kills.
+// Half-sizes are in level units. Values here are placeholders to be calibrated.
+struct PlayerSizes {
+    double hazardHalf = 15.0;
+    double solidHalf = 9.0;
+};
+
+// Region a hazard kills the point in.
+ConvexPoly hazardRegion(const AABB& rect, const PlayerSizes& sizes);
+
+// Region a solid blocks the point in (inner square).
+ConvexPoly solidRegion(const AABB& rect, const PlayerSizes& sizes);
+
+enum class SolidContact {
+    None,        // path never touches the solid
+    Landing,     // comes down onto the top face while moving downward
+    Crash,       // touches a side, the bottom, or a corner from any other direction
+    StartsInside // the start point is already inside the solid's region
+};
+
+// Classify a point's motion a -> b against a solid's region.
+SolidContact classifySolidSweep(Vec2 a, Vec2 b, const ConvexPoly& solidRegion);
+
 } // namespace geodan::boarder

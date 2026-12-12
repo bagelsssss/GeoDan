@@ -46,4 +46,11 @@ else()
     endif()
     target_include_directories(geodan-cli PRIVATE src src/core)
     target_link_libraries(geodan-cli PRIVATE fmt::fmt)
+
+    # Unit checks for the boarder geometry (not part of the mod build).
+    add_executable(geodan-boarder-tests
+        tests/boarder_tests.cpp
+        src/core/boarder/BoarderGeometry.cpp
+    )
+    target_include_directories(geodan-boarder-tests PRIVATE src src/core)
 endif()
