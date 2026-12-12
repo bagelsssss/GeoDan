@@ -41,7 +41,7 @@ The README's claim of 608 `.h` and 608 `.cpp` files under `src/` checks out.
 
 ## Progress
 
-**[15 / 1219 files audited]**
+**[17 / 1219 files audited]**
 
 Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp), `src/Audio/MusicBrowser` (.h/.cpp) and `src/Audio/SFXBrowser` (.h/.cpp).
 
@@ -78,6 +78,7 @@ These affect more than one file and are listed here once.
     - `LoadingCircleSprite::hideCircle` is called as a static function in `SFXBrowser.cpp` (lines 78 and 256). The header declares it as a non-static member.
     - `MusicSearchResult::updateObjects` is called with no argument in `MusicBrowser.cpp` (lines 234 and 321). The header requires an `AudioSortType`.
 11. **Include paths that do not exist in the repo:** `CCScale9Sprite.h` (`MusicBrowser.cpp`) and `CCLabelBMFont.h` (`SFXBrowser.cpp`).
+12. **Receiver passed as the first argument (decompiler pattern, applies to issues 5, 9 and 10).** Several call sites pass the object as an explicit first argument: `LoadingCircleSprite::hideCircle(m_circleSprite)`, `SliderThumb::getValue(...)`, and `GameManager::getGameVariable(gameManager, "…")`. A decompiler shows an implicit `this` this way. Issues 5, 9 and 10 call these compile errors, and as reconstructed they are. The likely cause is the decompiler, though, not a bug in the shipped game, so treat them as reconstruction work. Fix them as instance calls on the receiver object. Repo-wide, `GameManager::getGameVariable` is called this way at 14 sites in 7 files: `ShareLevelSettingsLayer.cpp:144`, `ShareLevelLayer.cpp:129`, `PlayLayer.cpp:2236, 2912, 2974, 2978, 3022, 3031`, `ShaderLayer.cpp:1177`, `AppDelegate.cpp:188`, `FMODAudioEngine.cpp:76, 90`, and `CreateParticlePopup.cpp:646–647`. The declaration is `bool getGameVariable(const char* key);` (instance). The usual form, `GameManager::sharedState()->getGameVariable(…)`, appears in 30 files.
 
 **Checked and correct:** `CustomListView::create(entries, type, height, width)` takes height before width. `AudioAssetsBrowser::setupList` passes `220, 340`, which is correct for that signature. This was flagged as a possible mismatch during review and then resolved.
 
@@ -302,7 +303,7 @@ These affect more than one file and are listed here once.
 - `create(id)`: `new`, `init`, autorelease, `delete` on failure. Correct.
 - `init(id)`:
   - Calls `FLAlertLayer::init(150)`, which is undeclared (issue 5).
-  - Reads `GameManager::getGameVariable("0148")` for compact mode. This matches the declaration.
+  - Reads `GameManager::sharedState()->getGameVariable("0148")` for compact mode. This matches the declaration.
   - Creates `m_mainLayer` as a new `CCLayer` and adds it to the popup. **This assigns the `SFXBrowser` shadow member** (issue 8). The base `FLAlertLayer::m_mainLayer` stays null, so any base method that uses it sees null. `AudioAssetsBrowser` takes the other approach and relies on the base's `m_mainLayer`. The two popups use different conventions.
   - Creates a background, a button menu and a `LoadingCircleSprite::create()`, which is missing its required argument (issue 10). The loading circle is added to the popup, not `m_mainLayer`, which is inconsistent.
   - Calls `trySetupSFXBrowser()`.
@@ -390,10 +391,71 @@ These affect more than one file and are listed here once.
 
 `src/Audio/MusicBrowser.cpp`, `src/Audio/SFXBrowser.cpp`. Then `src/Audio/FMODAudioEngine.cpp` on its own, since it is 44 KB.
 
+### src/Audio/FMODAudioEngine (.h, .cpp): complete
+
+Size: header 180 lines, `.cpp` 1,660 lines. Every method declared in the header has a definition in the `.cpp` with a matching parameter list.
+
+**Header.**
+- Includes `FMODSound.h`, `FMODMusic.h` and `FMODQueuedEffect.h`, all absent (issue 4). `FMODQueuedMusic` and `FMODSoundTween` come in through `FMODAudioState.h`, which also needs the absent `FMODSoundState.h`. The header uses `FMOD::` types without including `fmod.hpp`, so it cannot compile without those missing headers.
+- Write-only members: `m_lastResult`, `m_showAudioVisualizer`, `m_pulse1`–`m_pulse3`. `m_musicOffset` is only ever 0.
+- `AudioTargetType` is an unscoped enum. `FMODReverbPreset` and `AudioModType` (in `GJEnums.h`) are `enum class`, which matters for the compile findings below.
+
+**`.cpp` behaviour, by severity.**
+
+*Critical*
+1. **Failed audio init leads to a crash.** `setupAudioEngine` returns at line 66 if `FMOD::System_Create` fails, and `m_system` is never set. The class has no constructor, so `m_system` and the group pointers are indeterminate. `setup()` then calls `preloadEffect`, which calls `m_system->createSound` (line 545). Other methods dereference `m_system` without checks. The results of `m_system->init` (line 102) and of the DSP setup (lines 115–127, where `dsp->setParameterFloat` follows an unchecked `createDSPByType`) are also ignored.
+2. **`channelStopped` writes eight bytes into a four-byte `int`.** Line 1339 calls `channel->getUserData((void**)&channelID)` on an `int`. `registerChannel` (line 1260) stores the ID as the user-data pointer, so the round trip is intended, but the write is the wrong width on 64-bit builds. Read into a `void*` and cast it.
+3. **Music does not play from this file.** Nothing in this file assigns a non-zero `m_channelID`: lines 712 and 769 set 0. `startMusic` (lines 1101–1108) has only an empty `if` whose body is the comment "Configurar loop points, fade, etc." So loop points, start and end, and fades are never applied. `getActiveMusicChannel` therefore always returns null, and `isMusicPlaying`, `getMusicTimeMS`, `stopMusic`, `pauseMusic`, `resumeMusic` and `setMusicTimeMS` do nothing.
+4. **`loadAndPlayMusic` plays nothing for non-zero IDs.** Lines 750–755 call `loadMusic(path)`, which defaults `musicID` to 0, then call `resumeMusic(musicID)` with the caller's ID. The lookup finds no entry.
+
+*High*
+5. **Default-pitch effects are silent.** `playEffect(path)` (line 487) and `playEffectAsync(path)` (line 525) pass a pitch of `0.0f`, which reaches `channel->setPitch(0.0f)` (line 511). A pitch multiplier of zero should stop playback. I could not check this against the FMOD SDK, which is absent. The other default in the same call, volume `1.0f`, suggests the intended pitch is `1.0f`.
+6. **Effects volume is applied twice.** `playEffect` multiplies by `m_sfxVolume` (line 510). `setEffectsVolume` also sets that value on `m_globalChannel` (line 1125), which every effect plays through (line 507). The effective gain is the square of the setting.
+7. **Errored sounds count as ready.** `isSoundReady` (line 482) tests `(state & 0xFFFFFFFD) == 0`, which is true for `FMOD_OPENSTATE` values 0 (READY) and 2 (ERROR). `updateQueuedEffects` (lines 333–337) therefore stores a failed load, and `updateQueuedMusic` (line 353) passes it on. `releaseRemovedSounds` (line 412) and `updateTemporaryEffects` (line 394) also treat only READY and PLAYING as finished, so an errored sound is never released. The enum values come from the FMOD SDK headers, which are absent, so check them against `fmod_common.h`.
+8. **Busy wait on the game thread.** `waitUntilSoundReady` (lines 467–471) polls `getOpenState` in a tight loop with no sleep and no timeout. It is called from `preloadMusic` (line 762), and from `setMusicTimeMS` whenever `dontWait` is false (line 938). A non-blocking stream stuck in CONNECTING, BUFFERING or SEEKING keeps the game thread spinning until it resolves.
+9. **Background music fades are wrong for most fade values** (`updateBackgroundFade`, lines 189–266).
+   - The completion checks at lines 212 and 234 compare a normalised progress (0 to 1) with the fade duration. For a fade below 1 the fade ends early. With a fade of 0.5 it stops at the volume 0.5 after 0.25 s.
+   - When progress reaches 1 on the first division, the code falls through to line 254, which divides again. For a fade of `F` above 1, the volume drops to `1/F` at `F` seconds and reaches full volume only at `F²` seconds. With a fade of 2 that is a drop from 1 to 0.5 at 2 s, then a climb to full volume at 4 s.
+   - Line 201 computes `progress` after line 200 has overwritten `m_musicFadeStart`, so it is always 0 on the first frame. The fade starts cleanly, but the line reads as though it were meant to measure something.
+   - `m_musicFadeStart == 0` is also the "no fade" marker (line 191). A fade started when `elapsed` is exactly 0 never runs.
+
+*Medium*
+10. **Leaks and overwrites.**
+    - `playEffect` (lines 503–505): when a sound is not cached, it creates an `FMOD::Sound` but never stores it in `m_fmodSounds` or `m_removedSounds`. Each play of an uncached effect leaks the sound.
+    - `playEffect` (line 499) increments `m_playCount` for cached sounds. `channelLinkSound` (line 1315) is never called in this file, and `channelUnlinkSound` (line 1322) only decrements linked sounds. The count only goes up, so `updateTemporaryEffects` never removes anything.
+    - `storeEffect` (line 574) overwrites an existing `m_fmodSounds` entry, losing its `m_playCount`, and does not release the old `FMOD::Sound`.
+    - `loadMusic` (line 720) and `preloadMusic` (line 774) overwrite `m_fmodMusic[musicID]` without releasing or stopping the previous sound or channel.
+    - `loadMusic` returns silently when `createStream` fails (line 701), but `updateQueuedMusic` (line 361) still advances the queue to state 1, so the failure is invisible.
+    - `unloadAllEffects` (lines 613–626) removes the preloaded sounds from `m_fmodSounds` but queues only non-preloaded sounds for release. The six sounds from `setup()` leak. Setting `m_nextChannelID = 0` (line 625) also resets the ID counter while channels are still registered in `m_channelIDToChannel`. New channels then overwrite live entries (line 1261), which orphans their `FMOD::Channel*`.
+    - The destructor (lines 1653–1660) releases only `m_system`, not the groups, DSPs, cached sounds or `m_removedSounds`. The singleton is never deleted, so this only matters if it is.
+11. **The queued-effect path drops its parameters.** `playEffectAdvanced` (lines 533–540) uses only `path`, `volume` and `pitch`, and passes pan as `0.0f`. It ignores speed, FFT, reverb, start, end, fades, loop, effect ID, override, channel, unique ID, minimum interval and group. Its comment, "Implementación avanzada", marks it as a stub. `queuedEffectFinishedLoading` (lines 578–611) therefore plays queued effects with none of their settings.
+12. **The loop flag is never applied.** `createStream` calls `setLoopCount(0)` (line 746), and `music.m_loop` (line 708) is stored and then read only by the empty `startMusic`.
+13. **Metering, reverb presets and the visualizer are stubs.**
+    - `updateMetering` (lines 320–326) has an empty body. `getMeteringValue` (line 1242) returns 0.
+    - `updateReverb` (lines 424–460): the preset branch (lines 436–443) is empty, so every preset gets the same twelve hard-coded parameters. `m_reverbPreset` is still updated, so the stored value does not match what is applied.
+
+*Low*
+14. `isAnyPersistentPlaying` (lines 958–968) returns true when any entry has `m_isPersistent` set. It does not check that anything is playing. `m_isPersistent` is always false in this file, so the function always returns false here.
+15. `resumeAllAudio` (lines 1212–1220) unpauses `m_globalChannel`, which `pauseAllEffects` (line 669) may have paused on purpose. A pause and resume cycle therefore resumes effects the game had paused. `pauseAllAudio` does not touch music channels.
+16. **Parameter naming.** Most music methods name their argument `channel` (`getMusicLengthMS`, `getMusicTimeMS`, `pauseMusic`, `resumeMusic`, `fadeInMusic`, `fadeOutMusic`, `fadeMusic`, `getMusicTime`) but use it as a music ID, the key of `m_fmodMusic`. `isChannelStopping` takes a channel ID. Check which is meant before relying on these.
+17. **Volume paths disagree.** For `SFXChannel`, `setChannelVolume` writes the volume straight to the channel and ignores `m_volumeModForEffectChannels`. `getChannelGroup` (line 1521) multiplies volume by mod for groups. For groups, `setChannelVolume` and `setChannelVolumeMod` also reset each other's state (lines 1361 and 1401).
+18. **Fade timing precision and naming.** Fade end points are computed through `float` (lines 1157, 1172, 1187). That is exact only up to 2²⁴ samples, about 6.3 minutes at 44.1 kHz, so later fade points drift by a few samples. `stopAndGetFade` only reads the volume, despite its name.
+19. `updateChannelTweens(float dt)` ignores `dt` and reads `m_audioState.m_interval` (line 287). A tween with `m_duration == 0` divides by zero (line 289), and the resulting NaN is passed to `setChannelVolume`.
+20. `createStream` (lines 723–748) treats only a leading `/` as absolute, so Windows drive paths such as `C:\…` get `file://` prepended. That likely fails. `memset` (line 734) is used without `<cstring>`.
+21. Smaller points: `updateQueuedEffects` (line 335) assigns `storeEffect`'s return value to an unused variable. `setupAudioEngine` is public and would build duplicate groups and DSPs if called twice. `streamBufferSize` and `version` (lines 68–73) are unused. `playEffectAsync` (line 528) is identical to `playEffect`, so its name is misleading.
+
+**Compile-level (as reconstructed).**
+- `GameManager::getGameVariable(gameManager, …)` at lines 76 and 90: see issue 12.
+- `Volume` and `Pitch` (lines 299 and 303) are used unscoped, but `AudioModType` is `enum class` (`GJEnums.h:422`). They must be written `AudioModType::Volume` and `AudioModType::Pitch`.
+- `FMODReverbPreset` is `enum class` (`GJEnums.h:369`) but is compared and assigned as an integer: `m_reverbPreset != preset` (line 426), `preset != 0` (line 436), `preset - 1` (line 438), `m_reverbPreset = preset` (line 458). Each needs a cast.
+- `AppDelegate::get()` (line 143) is not declared in `AppDelegate.h` by grep. It is used across the repo (for example `PlayLayer.cpp`), so it is probably declared elsewhere. I have not counted it as an issue.
+
+**Integrity.** The FMOD SDK headers are absent (`fmod.hpp`, `fmod_errors.h`), so `FMOD_OPENSTATE`, `FMOD_TIMEUNIT_MS` and the other SDK types and values cannot be checked here. The enum values in finding 7 come from the public FMOD API, not from this repo.
+
 ---
 
 ## Tracker
 
-- **Progress:** `[15 / 1219 files audited]`
-- **Completed directories:** none yet. Root complete. `src/Audio` has 4 of 14 files complete (`AudioAssetsBrowser`, `FMODAudioState`, `FMODLevelVisualizer`, `GJSongBrowser`) plus `MusicBrowser` and `SFXBrowser` (.h and .cpp each).
-- **Next queued batch:** `src/Audio/FMODAudioEngine.h` and `src/Audio/FMODAudioEngine.cpp` (the .cpp is 44 KB, so it is read alone).
+- **Progress:** `[17 / 1219 files audited]`
+- **Completed directories:** `src/Audio` (14 of 14). Root complete.
+- **Next queued batch:** `src/Cells`: `AchievementCell`, `ArtistCell`, `CommentCell` and `CustomMusicCell` (.h and .cpp), 8 files, in manifest order.
