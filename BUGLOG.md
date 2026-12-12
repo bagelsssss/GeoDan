@@ -31,7 +31,7 @@ Status key:
 
 | Local SHA / Patch ID | Agent | Target Branch | Base SHA | Linked Bugs | Summary & Status |
 |---|---|---|---|---|---|
-| `PENDING PUSH` patch: `/tmp/backup/bug-fix-027-wip.diff` (406 lines, uncommitted) | Claude | `claude-implementation/bug-fix#027` | `b23f407` | `BUG-016`, `BUG-026`, `BUG-027` (pathfinder and tie-break work; BUG-026 parser changes not yet done). Files: `src/core/hitboarder/PhysicsEngine.cpp`, `HitboarderAnalyzer.cpp`, `HitboarderTypes.hpp`, `LevelParser.cpp`. Adds deterministic beam tie-break, clean-first status, `CubeReachability` (exact arc search; Base After Base start state still infeasible, slow on Stereo), and cheese/D-block/interactive detection. CLI on this branch: Stereo 2.75, BOT not rated, Dry 2.13, BAB 3.25, Blast not rated. Blast still not verified without bypass. Bumps `kAlgorithmVersion` 7 → 8 (`src/core/GeoDanEngine.hpp`). |
+| `514fcd7` (WIP, pushed to `claude-implementation/bug-fix#027`) | Claude | `claude-implementation/bug-fix#027` | `b23f407` | `BUG-016`, `BUG-026`, `BUG-027` (pathfinder and tie-break work; BUG-026 parser changes not yet done). Files: `src/core/hitboarder/PhysicsEngine.cpp`, `HitboarderAnalyzer.cpp`, `HitboarderTypes.hpp`, `LevelParser.cpp`. Adds deterministic beam tie-break, clean-first status, `CubeReachability` (exact arc search; Base After Base start state still infeasible, slow on Stereo), and cheese/D-block/interactive detection. CLI on this branch: Stereo 2.75, BOT not rated, Dry 2.13, BAB 3.25, Blast not rated. Blast still not verified without bypass. Bumps `kAlgorithmVersion` 7 → 8 (`src/core/GeoDanEngine.hpp`). |
 
 ### B. Pushed Commits Log
 
