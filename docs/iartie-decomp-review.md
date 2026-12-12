@@ -41,7 +41,7 @@ The README's claim of 608 `.h` and 608 `.cpp` files under `src/` checks out.
 
 ## Progress
 
-**[17 / 1219 files audited]**
+**[25 / 1219 files audited]**
 
 Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp), `src/Audio/MusicBrowser` (.h/.cpp) and `src/Audio/SFXBrowser` (.h/.cpp).
 
@@ -79,6 +79,14 @@ These affect more than one file and are listed here once.
     - `MusicSearchResult::updateObjects` is called with no argument in `MusicBrowser.cpp` (lines 234 and 321). The header requires an `AudioSortType`.
 11. **Include paths that do not exist in the repo:** `CCScale9Sprite.h` (`MusicBrowser.cpp`) and `CCLabelBMFont.h` (`SFXBrowser.cpp`).
 12. **Receiver passed as the first argument (decompiler pattern, applies to issues 5, 9 and 10).** Several call sites pass the object as an explicit first argument: `LoadingCircleSprite::hideCircle(m_circleSprite)`, `SliderThumb::getValue(...)`, and `GameManager::getGameVariable(gameManager, "…")`. A decompiler shows an implicit `this` this way. Issues 5, 9 and 10 call these compile errors, and as reconstructed they are. The likely cause is the decompiler, though, not a bug in the shipped game, so treat them as reconstruction work. Fix them as instance calls on the receiver object. Repo-wide, `GameManager::getGameVariable` is called this way at 14 sites in 7 files: `ShareLevelSettingsLayer.cpp:144`, `ShareLevelLayer.cpp:129`, `PlayLayer.cpp:2236, 2912, 2974, 2978, 3022, 3031`, `ShaderLayer.cpp:1177`, `AppDelegate.cpp:188`, `FMODAudioEngine.cpp:76, 90`, and `CreateParticlePopup.cpp:646–647`. The declaration is `bool getGameVariable(const char* key);` (instance). The usual form, `GameManager::sharedState()->getGameVariable(…)`, appears in 30 files.
+13. **`IconType` is defined twice with different enumerator names.** `Utils/GJEnums.h:954` uses `Ufo`, and `Models/GJUserScore.h:6` uses `UFO`. Any file that includes both headers fails to compile, and any use of `IconType::Ufo` depends on which header it sees. `CommentCell.cpp:152` uses `Ufo`.
+14. **Derived cell classes redeclare base-class members.** `TableViewCell` owns `m_width`, `m_height`, `m_backgroundLayer`, `m_mainLayer` and `m_tableView`, and its constructor sets them. The reconstructed headers of `AchievementCell`, `ArtistCell` and `CommentCell` declare private copies of the first four, which hide the base members. `CustomMusicCell` declares copies of `m_songInfoObject` and `m_selected`, which hide the ones in `CustomSongCell`. Where a derived copy is never assigned, its uses read null or zero. The fix is to remove the redeclarations.
+15. **Repo symbols used by the cell classes that no repo header declares:** `GameLevelManager.h` (the file itself is absent from `src`), with `sharedState`, `userNameForUserID`, `tryGetUsername`, `getSavedLevel`, `getSavedDailyLevelFromLevelID`, `deleteAccountComment`, `deleteLevelComment` and `hasLikedItemFullCheck`; `GameToolbox::split`; `GJItemIcon::create` (only `createBrowserItem` is declared); `TextArea::colorAllCharactersTo`; and most of the `GJComment` fields that `CommentCell` uses (see that section).
+16. **Call-site arity and type mismatches:**
+    - `ButtonSprite::create` is declared with one argument (`caption`). Calls with 4 arguments appear at `CommentCell.cpp:315` and `:336`, and a 10-argument call at `ArtistCell.cpp:56`. (This matches issue 10.)
+    - `TextArea::create` takes an `int` as its last argument. `CommentCell.cpp:281` passes a `CCPoint`, and `AchievementCell.cpp:169` passes `false`.
+    - `FLAlertLayer::create` is declared as `(const char* title, const std::string* desc, const char* btn)`. `CommentCell.cpp:453` passes `this` as its first argument.
+17. **Virtual-dispatch mismatches.** `LikeItemDelegate::likedItem` is not virtual (`Delegates/LikeItemDelegate.h:7`), yet `CommentCell` marks its version `virtual … override`. `CustomSongCell::loadFromObject` is not virtual (`CustomSongCell.h:15`), yet `CustomMusicCell` marks its version `override`. See the `CommentCell` section for the runtime effect of the first.
 
 **Checked and correct:** `CustomListView::create(entries, type, height, width)` takes height before width. `AudioAssetsBrowser::setupList` passes `220, 340`, which is correct for that signature. This was flagged as a possible mismatch during review and then resolved.
 
@@ -452,10 +460,82 @@ Size: header 180 lines, `.cpp` 1,660 lines. Every method declared in the header 
 
 **Integrity.** The FMOD SDK headers are absent (`fmod.hpp`, `fmod_errors.h`), so `FMOD_OPENSTATE`, `FMOD_TIMEUNIT_MS` and the other SDK types and values cannot be checked here. The enum values in finding 7 come from the public FMOD API, not from this repo.
 
+### src/Cells: AchievementCell, ArtistCell, CommentCell, CustomMusicCell (.h, .cpp): complete
+
+Sizes: `AchievementCell.cpp` 226 lines, `ArtistCell.cpp` 150, `CommentCell.cpp` 598, `CustomMusicCell.cpp` 74, and the headers are 26, 26, 47 and 21 lines. All four classes derive from `TableViewCell` (or from `CustomSongCell`, for `CustomMusicCell`). `TableViewCell` is a `CCLayer`. Its constructor takes `(const char* identifier, float width, float height)`, sets `m_width`, `m_height` and `m_tableView` (null), and creates `m_backgroundLayer` and `m_mainLayer`. There is no default constructor. The base is documented in issue 14.
+
+**`AchievementCell` (.h, .cpp)**
+
+*High*
+1. **`create` drops its arguments and cannot compile.** `create(identifier, width, height)` calls `new AchievementCell()`, which the header does not declare. The three-argument constructor is also not declared in the header. Its body calls `TableViewCell::TableViewCell(this, identifier, width, height)`, which is not legal C++, since a base constructor cannot be called from a constructor body. The cell's width and height never reach the base.
+2. **`init()` runs twice.** The constructor calls it (line 24) and `create` calls it again (line 10), so each cell gets two sets of background and main layers.
+3. **Wrong `UnlockType` enumerators.** Line 100 uses `UnlockType::Ufo`, and line 101 uses `UnlockType::Wave`. `GJEnums.h:804` has no such names. It has `Bird` and `Dart`, which are the values the `bird` and `dart` branches mean.
+4. **`GJItemIcon::create` with eight arguments (line 112)** is not declared. The header declares only `createBrowserItem(UnlockType, int)`.
+5. **Unchecked dictionary lookups.** Lines 62, 85, 144 and 160 cast the result of `objectForKey` or `valueForKey` to `CCString*` and dereference it. A missing key crashes the cell. Line 160 also builds the key at runtime from `isEarned`.
+6. **Unchecked sprite results.** Lines 73, 74 and 128 use `createWithSpriteFrameName`, which returns null when a frame is missing, and then call `getContentSize()` on the result. Lines 73 and 128 also cast a `CCSprite*` to `GJItemIcon*` with a C-style cast. That is only valid if `GJItemIcon` derives from `CCSprite`, which I have not confirmed.
+
+*Medium*
+7. **`GameToolbox::split` (line 89)** is not declared in `Utils/GameToolbox.h`, and no repo header declares it.
+8. **Shadowed members.** The header redeclares `m_backgroundLayer`, `m_mainLayer`, `m_width` and `m_height` (issue 14). `init()` assigns the new copies and adds them as children. The base's layers stay in the tree, unused. The base's layers are transparent (`ccc4(0,0,0,0)`), so the display is unaffected, but the tree is larger than intended.
+
+*Low*
+9. `draw()` hard-codes the line colour and width, and draws the top and bottom edges. That is intended, but the `ccDrawColor4B` call relies on the GL state set by the previous draw.
+
+**`ArtistCell` (.h, .cpp)**
+
+*High*
+1. **Not derived from `TableViewCell`.** The header declares `class ArtistCell {` with no base. The constructor (`.cpp` line 8) initialises `TableViewCell(charPtr, value, value2)`, which only compiles with a base. `onNewgrounds` and `onYouTube` also cannot be `CCMenuItemSpriteExtra` targets, because the target parameter is `CCObject*` and `ArtistCell` is not a `CCObject`.
+2. **Layers are never assigned.** The header's own `m_mainLayer` and `m_backgroundLayer` are never set. `init()` (lines 30–34) sets only `m_songInfo`. `loadFromObject` (line 38) therefore calls `removeAllChildrenWithCleanup` on null, and `updateBGColor` (line 143) calls `setColor` on null.
+3. **`ButtonSprite::create` with ten arguments (lines 56–67)** does not match the one-argument declaration (issue 16).
+
+*Medium*
+4. **URLs are built from unvalidated library data.** `onNewgrounds` (line 112) builds `"https://" + m_artistName + ".newgrounds.com"`, and `onYouTube` (line 123) builds `"https://www.youtube.com/" + m_youtubeChannel`. Neither value is encoded or checked. Both come from the song library response: `SongInfoObject.cpp:72–76` and `:110–114` read them from the parsed dictionary. `artistName` is not URL-decoded, unlike `songUrl`. An artist name containing `/`, `#` or `?` changes the destination. For example, `evil.example/#` produces `https://evil.example/#.newgrounds.com`. The fix is to validate the name against an allow-list of characters, or to percent-encode it, before concatenation.
+
+*Low*
+5. `m_tableViewCell` is declared and never used.
+
+**`CommentCell` (.h, .cpp)**
+
+*Critical as reconstructed*
+1. **Shadowed base members.** The header redeclares `m_iconSprite`, `m_likeLabel`, `m_comment`, `m_compactMode`, `m_width`, `m_height`, `m_accountComment`, `m_backgroundLayer` and `m_mainLayer`. The base constructor sets only the base copies of `m_width`, `m_height`, `m_backgroundLayer` and `m_mainLayer`. As written, `loadFromComment` line 77 (`m_backgroundLayer->setOpacity(255)`) dereferences null the first time a cell is loaded, and every `m_width` and `m_height` read is zero.
+
+*High*
+2. **Use-after-free on `m_likeLabel` and `m_iconSprite`.** `loadFromComment` calls `removeAllChildrenWithCleanup(true)` (line 88) but never resets `m_likeLabel` or `m_iconSprite`. Two paths return early without creating them again: a deleted comment (lines 90–92) and a spam comment (line 354). The like branch is also skipped when `m_unkMultiplayerBool` is true (line 358). In each case the two pointers still point at freed children. A later `likedItem` on that comment calls `incrementLikes` → `updateLabelValues` (lines 577–594), which writes to `m_likeLabel` and `m_iconSprite`. This happens when a user votes on a comment that is shown as spam or deleted. The fix is to null both pointers at the top of `loadFromComment`.
+3. **`likedItem` is never called through the override.** `CommentCell` declares `likedItem` as `virtual … override` (header line 19), but `LikeItemDelegate::likedItem` is not virtual (`LikeItemDelegate.h:7`). The like layer holds the cell as a `LikeItemDelegate*` (`likeLayer->m_likeDelegate = this`, line 536), so a call through that pointer goes to the base's version, which does nothing. Vote counts would never update after a like. Making the base method virtual fixes this.
+4. **`GJComment` lacks most fields this class uses** (cross-file issue 15). It has no `m_userName` (the header has `m_username`), no `m_unkMultiplayerBool`, `m_isSpam`, `m_modBadge`, `m_percentage`, `m_hasLevelID`, `m_color` (the header has `m_colorR`, `m_colorG` and `m_colorB`), or `m_commentDeleted`. It declares `m_userScore` as `int`, but lines 125–134 use it as a `GJUserScore*`.
+5. **`go to level` ignores the level ID.** `onGoToLevel` computes `levelId` (lines 483–488), negates it for daily levels, and never uses it. The search object gets only `m_searchMode` (line 491). `GJSearchObject.h` declares no level-ID field, so the button opens a level browser that does not select the level. The computed ID is dead code.
+6. **`FLAlertLayer::create` is called with the wrong arguments** (line 453, issue 16). The first argument is `this`, a `CommentCell*`, where the declaration takes a `const char*` title.
+7. **`TextArea::create` with a `CCPoint` as its last argument** (line 281, issue 16). The parameter is `int`.
+8. **`ButtonSprite::create` with four arguments** at lines 315 and 336 (issue 16).
+9. **Undeclared in the repo:** `colorAllCharactersTo` (lines 289, 297, 299) is not declared in `TextArea.h`, and `CCLayer` does not declare it either. `GameLevelManager.h` (line 5) does not exist in the repo (issue 15).
+
+*Medium*
+10. **`onLike` naming and argument use.** For level comments, `accountId` is set to `m_levelID` (line 518) and passed to `LikeItemLayer::create` as `parentID`. The name is misleading, and the check `hasLikedItemFullCheck(type, itemId, accountId)` depends on that meaning. Confirm against `LikeItemLayer` before renaming.
+
+*Low*
+11. `CommentCell` has no `create` method. The header declares only the constructor. Callers that use `CommentCell::create` would fail to link. I did not search for callers.
+12. Comment text is rendered through the rich-text tags (`<cy>`, `<cr>`, `</c>`). A comment's own text can therefore apply colour tags. This is a styling issue, not a security one.
+
+**`CustomMusicCell` (.h, .cpp)**
+
+*High*
+1. **`create` drops its arguments and does not compile.** It calls `new CustomMusicCell()`, which has no default constructor, since `CustomSongCell` and `TableViewCell` both need arguments. The `identifier`, `width` and `height` parameters are never used, so the base never gets the cell size.
+2. **`loadFromObject` and `updateBGColor` are marked `override`, but `CustomSongCell::loadFromObject` is not virtual** (`CustomSongCell.h:15`, issue 17). `updateBGColor` in `CustomSongCell.h` is also marked `override`, but the bases I checked (`TableViewCell`, `CCLayer`) do not declare it. Check `CustomSongDelegate` before concluding. That check belongs to the `CustomSongCell` batch.
+
+*Medium*
+3. **`m_tableView` is dereferenced without a check** (line 35, `m_tableView->m_cellDelegate`). Its only assignment in the repo is `BoomListView.cpp:27`. A cell created anywhere else has a null `m_tableView`. The same unchecked dereference appears in `CustomSongCell.cpp:107` and `:115`.
+4. **Shadowed members** (issue 14). `CustomMusicCell` declares its own `m_songInfoObject` and `m_selected`. `loadFromObject` sets the copies, but `CustomSongCell`'s methods (`getActiveSongID`, `songIDChanged`, `onDelete`) read the base copies, which are never set for this class.
+
+*Low*
+5. `m_selected` is computed at line 58 and never read in this file.
+6. `CustomSongWidget::create` takes nine arguments, and the call at lines 41–51 matches that declaration (`CustomSongWidget.h:31`). The `isLibrary` fallback to `true` when no delegate is set is intended.
+
+**Noted while checking, for the `SongInfoObject` batch.** `SongInfoObject::copyValues()` (`Models/SongInfoObject.cpp:28–38`) assigns each field to itself, for example `m_youtubeChannel = m_youtubeChannel`. These are no-ops. The source the copy was meant to read from is not in scope here.
+
 ---
 
 ## Tracker
 
-- **Progress:** `[17 / 1219 files audited]`
-- **Completed directories:** `src/Audio` (14 of 14). Root complete.
-- **Next queued batch:** `src/Cells`: `AchievementCell`, `ArtistCell`, `CommentCell` and `CustomMusicCell` (.h and .cpp), 8 files, in manifest order.
+- **Progress:** `[25 / 1219 files audited]`
+- **Completed directories:** `src/Audio` (14 of 14). Root complete. `src/Cells`: 8 of 46 (`AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell`, .h and .cpp).
+- **Next queued batch:** `src/Cells/CustomSFXCell` (.h and .cpp), `src/Cells/CustomSongCell` (.h and .cpp), then the next files in manifest order, 8 in total.
