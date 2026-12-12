@@ -37,6 +37,7 @@ Status key:
 
 | Commit SHA | Branch | Agent / Author | Linked Bugs | Summary |
 |---|---|---|---|---|
+| `ffed44e` | `claude-workflow/master` | Claude / docs | — | iArtie review batch 5: `src/Cells/AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell` (.h/.cpp), 25 of 1219 files. Adds issues 13–17. Critical as reconstructed: derived cell headers shadow TableViewCell members. CommentCell can use freed label pointers after spam or deleted reloads. ArtistCell builds URLs from unvalidated library data. |
 | `c199547` | `claude-workflow/master` | Claude / docs | — | iArtie review batch 4: `src/Audio/FMODAudioEngine` (.h/.cpp), completing `src/Audio` (17 of 1219 files). Critical: null `m_system` after failed init, 8-byte write into `int` in `channelStopped`, music never gets a channel in this file. Adds issue 12 (receiver-as-first-argument decompiler pattern; `getGameVariable` called statically at 14 sites). |
 | `534ecbe` | `claude-workflow/master` | Claude / docs | — | iArtie review batch 3: `src/Audio/MusicBrowser` and `SFXBrowser` (.h/.cpp), 15 of 1219 files. Adds issues 9–11 (FMODAudioEngine call mismatches, other compile-level signature mismatches, missing includes). SFXBrowser never builds its UI controls, so the first list build crashes. |
 | `bcc5d4e` | `claude-workflow/master` | Claude / docs | — | Added `docs/iartie-decomp-review.md`: in-progress audit of iArtie/gd-2.2081-decompiled at `d08ca95` (11 of 1219 files; 8 cross-file integrity issues). Also indexed in `docs/README.md`. |
