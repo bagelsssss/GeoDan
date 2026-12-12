@@ -34,16 +34,16 @@ struct RestartSearchResult {
     size_t impossibleMarks = 0;
 };
 
-// maxPresses caps the number of presses (0 -> 1 rising edges) in the route.
-// A press is a rising edge: choices[i] != 0 with choices[i-1] == 0.
+// maxInputs caps the number of inputs in the route. An input is any change of
+// state: a press (0 -> 1) or a release (1 -> 0). One jump with a release = 2 inputs.
 RestartSearchResult searchWithRestarts(
     size_t decisionCount,
     const SimulateAttempt& simulate,
     size_t maxAttempts = 1000000,
-    size_t maxPresses = static_cast<size_t>(-1)
+    size_t maxInputs = static_cast<size_t>(-1)
 );
 
-// Number of presses (rising edges) in a decision list.
-size_t countPresses(const std::vector<uint8_t>& choices);
+// Number of inputs (state changes, starting from released) in a decision list.
+size_t countInputs(const std::vector<uint8_t>& choices);
 
 } // namespace geodan::pathfinder

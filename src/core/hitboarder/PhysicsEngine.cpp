@@ -1074,7 +1074,7 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
             bestRoute = pass.path;
             bestOutcome = std::move(success);
             haveBest = true;
-            passLog << "[" << budget << ": " << geodan::pathfinder::countPresses(pass.path) << " inputs] ";
+            passLog << "[" << budget << ": " << geodan::pathfinder::countInputs(pass.path) << " inputs] ";
         } else {
             passLog << "[" << budget << ": none] ";
             break;
@@ -1100,7 +1100,7 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     summary.status = AnalysisStatus::Ok;
     {
         std::ostringstream oss;
-        oss << "Level solved by restart search (inputs=" << geodan::pathfinder::countPresses(bestRoute)
+        oss << "Level solved by restart search (inputs=" << geodan::pathfinder::countInputs(bestRoute)
             << ", passes " << passLog.str() << "attempts=" << totalAttempts << ").";
         summary.statusMessage = oss.str();
     }

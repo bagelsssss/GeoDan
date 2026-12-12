@@ -71,17 +71,17 @@ static void testCapStopsSearch() {
     CHECK(r.attempts == 5);
 }
 
-static void testPressBudget() {
-    // Target needs 3 presses (rising edges at 0, 2, 4). A budget of 2 cannot find it; 3 can.
+static void testInputBudget() {
+    // Target has 3 jumps, each a press and a release: 6 inputs.
     const std::vector<uint8_t> target = {1, 0, 1, 0, 1, 0};
-    CHECK(countPresses(target) == 3);
-    CHECK(!searchWithRestarts(target.size(), matchTarget(target), 1000, 2).found);
-    RestartSearchResult r = searchWithRestarts(target.size(), matchTarget(target), 1000, 3);
+    CHECK(countInputs(target) == 6);
+    CHECK(!searchWithRestarts(target.size(), matchTarget(target), 1000, 5).found);
+    RestartSearchResult r = searchWithRestarts(target.size(), matchTarget(target), 1000, 6);
     CHECK(r.found && r.path == target);
 }
 
 int main() {
-    testPressBudget();
+    testInputBudget();
     testFindsTarget();
     testSingleLateFlip();
     testImpossibleTerminates();
