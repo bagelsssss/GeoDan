@@ -41,11 +41,11 @@ The README's claim of 608 `.h` and 608 `.cpp` files under `src/` checks out.
 
 ## Progress
 
-**[11 / 1219 files audited]**
+**[15 / 1219 files audited]**
 
-Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp).
+Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp), `src/Audio/MusicBrowser` (.h/.cpp) and `src/Audio/SFXBrowser` (.h/.cpp).
 
-Headers read, `.cpp` pending (not counted yet): `MusicBrowser.h`, `SFXBrowser.h`, `FMODAudioEngine.h`.
+Headers read, `.cpp` pending (not counted yet): `FMODAudioEngine.h`.
 
 Completed directories: none yet. The root is complete.
 
@@ -68,6 +68,16 @@ These affect more than one file and are listed here once.
 6. **`CCMenuItemSpriteExtra::create` overload mismatch.** The header declares only `create(normal, selected, target, selector)`. `GJSongBrowser.cpp` calls the three-argument form `create(sprite, this, selector)` at lines 36, 45 and 53.
 7. **Missing base classes.** `AudioAssetsBrowser.h` has no base class, but its `.cpp` relies on `FLAlertLayer` behaviour and passes `this` to `addMusicDownloadDelegate`. `MusicBrowser.h` names `FLAlertLayer`, `FLAlertLayerProtocol`, `MusicDownloadDelegate`, `SetTextPopupDelegate` and `SliderDelegate` as bases, but includes none of them.
 8. **Member shadowing.** `FLAlertLayer` and `GJDropDownLayer` both declare `cocos2d::CCLayer* m_mainLayer`. `AudioAssetsBrowser.h` and `SFXBrowser.h` redeclare it. `FLAlertLayer` also declares `FLAlertLayerProtocol* m_alertProtocol`, while `AudioAssetsBrowser.h` declares `int m_alertProtocol`.
+
+9. **`FMODAudioEngine` is called with the wrong arguments.** `MusicBrowser.cpp` calls `stopMusic()`, `isMusicPlaying()`, `getMusicLengthMS()`, `getMusicTimeMS()` and `setMusicTimeMS(time, true)`. The header requires `int` IDs or channels on the first four, and three arguments for `setMusicTimeMS`.
+10. **Other signature mismatches, all compile errors:**
+    - `ButtonSprite::create` is called with five arguments in `MusicBrowser.cpp` (lines 131 and 143). The header declares only `create(const char*)`.
+    - `Slider::create` is called with three arguments in `MusicBrowser.cpp` (line 418). The header declares two.
+    - `SliderThumb::getValue` is called as a static function in `MusicBrowser.cpp`. The header declares it as a non-static member.
+    - `LoadingCircleSprite::create` is called with no argument in `SFXBrowser.cpp` (line 57). The header requires a `float`.
+    - `LoadingCircleSprite::hideCircle` is called as a static function in `SFXBrowser.cpp` (lines 78 and 256). The header declares it as a non-static member.
+    - `MusicSearchResult::updateObjects` is called with no argument in `MusicBrowser.cpp` (lines 234 and 321). The header requires an `AudioSortType`.
+11. **Include paths that do not exist in the repo:** `CCScale9Sprite.h` (`MusicBrowser.cpp`) and `CCLabelBMFont.h` (`SFXBrowser.cpp`).
 
 **Checked and correct:** `CustomListView::create(entries, type, height, width)` takes height before width. `AudioAssetsBrowser::setupList` passes `220, 340`, which is correct for that signature. This was flagged as a possible mismatch during review and then resolved.
 
@@ -238,7 +248,7 @@ These affect more than one file and are listed here once.
 - `getSelectedCellIdx()`: returns constant 0.
 - Destructor: releases `m_downloadedSongs`. Correct for the final array, but earlier arrays leak (see `loadPage`).
 
-### src/Audio/MusicBrowser.h: header read, `.cpp` pending
+### src/Audio/MusicBrowser (.h, .cpp): complete
 
 - Bases: `FLAlertLayer`, `FLAlertLayerProtocol`, `MusicDownloadDelegate`, `SetTextPopupDelegate`, `SliderDelegate`. **None of the headers are included** (issue 7). `FLAlertLayer` appears only as a forward declaration, which is not enough to use it as a base.
 - Forward declarations: `FLAlertLayer`, `GJCommentListLayer`, `MusicBrowserDelegate`, `MusicSearchResult`, `Slider`, `LoadingCircleSprite`, `CCMenuItemSpriteExtra`, `SetTextPopup`.
@@ -246,7 +256,93 @@ These affect more than one file and are listed here once.
 - Members are **protected**, unlike the other headers in this directory. Most have default initializers (`= nullptr`, `= 0`, `= false`). That style is inconsistent with `AudioAssetsBrowser.h`.
 - The enum types `GJMusicAction` and `GJSongType` come from `Utils/GJEnums.h`, which is included.
 
-### src/Audio/SFXBrowser.h: header read, `.cpp` pending
+**`.cpp` behaviour.**
+- `create()`: `new`, `init`, autorelease on success, `delete` on failure. Correct.
+- `init(songID, songType)`:
+  - Builds a background, info label, close button, previous and next page buttons (tags 0 and 1), a refresh button (hidden until a list exists), a search button, a clear-search button (hidden), tag and artist filter buttons, a page label, a type badge for NCS and Chompo, and a loading circle.
+  - Calls `setupSongControls()`, registers as a `MusicDownloadManager` delegate, parses the library if none is loaded, then `trySetupMusicBrowser()`.
+  - Calls `scheduleUpdate()`, so `update()` runs every frame.
+  - Relies on `FLAlertLayer` for `m_mainLayer` and `m_buttonMenu`, which the base declares (verified).
+- `FLAlert_Clicked`: resets to page 0 and rebuilds the list for tag 0 or 1. Dereferences `m_searchResult` without a null check.
+- `musicActionFailed`: hides the loading circle with no null check (`SFXBrowser` does check). For the library-update action it shows a toast when not auto-updating.
+- `musicActionFinished`: starts a library update when a download finished and `m_gettingURL` is set. Otherwise it calls `trySetupMusicBrowser()`.
+- `onArtistFilters` and `onTagFilters`: open an `OptionsScrollLayer` with the matching filter array. Their arguments match the declared `create(objects, recreate, minimum)`. Sets `m_alertProtocol = this`.
+- `onClearSearch` and `setTextPopupClosed`: reset the query and page, then call `updateObjects()`, which is a signature mismatch (issue 10).
+- `onClose`: unregisters and removes the list, notifies the delegate, disables the keypad and removes the layer.
+- `onPage`: **off by one.** The maximum page is `ceil(total / 10)`, but valid indices run from 0 to `ceil(total / 10) - 1`. The next button can move to one empty trailing page. `setupList` uses `ceil((total - 1) / 10)`, which is correct, so the two disagree.
+- `onPlaybackControl`: stops music when the stop button (tag 0) is pressed. Calls `stopMusic()` with no argument (issue 9).
+- `onSearch`: `SetTextPopup::create` with seven arguments, which matches its declaration.
+- `onUpdateLibrary`: `m_autoUpdating` is true when `sender` is null. Calls `tryUpdateMusicLibrary()` or `getCustomContentURL()`, depending on whether the URL is known.
+- `setTextPopupClosed`: see `onClearSearch`.
+- `setupList(musicSearchResult)`:
+  - Shows a version toast if the library version changed.
+  - Updates the info label and hides the spinner.
+  - Removes the old list, then retains the new search result and releases the old one. The order is correct, including when the same object is passed.
+  - Builds the visible page (10 items, `startIdx` to `startIdx + 9`, inclusive). Creates a `CustomListView` and a `GJCommentListLayer`. Shows the refresh button.
+  - Computes `maxPage` correctly, sets arrow visibility, and updates the filter button backgrounds with `getNormalImage()` (not declared in the header, issue 10 scope; verify).
+  - `updatePageLabel()`.
+- `setupMusicBrowser()`: fetches the URL if needed, creates a `MusicSearchResult` for the song type, calls `updateObjects(sortType)`, sets up the list, and triggers an update if the library is not already downloading.
+- `setupSongControls()`: creates a `Slider` (three arguments, issue 10), a time label, and a stop button (tag 0). Positions them relative to a base point.
+- `sliderChanged`: calls `SliderThumb::getValue` as a static call (issue 10) and **discards the result**. It has no effect.
+- `sliderEnded`: when music is playing, reads the thumb value, multiplies by the track length, and seeks. Calls `isMusicPlaying()`, `getMusicLengthMS()` and `setMusicTimeMS()` with the wrong arguments (issue 9).
+- `trySetupMusicBrowser()`: sets up if the library is loaded. Otherwise downloads the library if a URL is known, or fetches the URL.
+- `update(dt)`: while music plays, enables the slider and shows the time label, the time and length, and moves the slider. Otherwise hides the controls.
+  - **Division by zero risk:** `timeMS / lengthMS` is not guarded. If music is playing and the length reports 0, the value becomes infinity or NaN.
+- `updatePageLabel()`: shows "No matches" when empty, otherwise "start to end of count", with the same page size. Consistent with `setupList`.
+- Destructor: **empty.** `m_searchResult` is retained in `setupList` and never released, so it leaks.
+
+**Integrity.**
+- Compile errors from the cross-file issues: `FLAlertLayer::init(150)` (issue 5), `ButtonSprite::create` (10), `Slider::create` (10), static `SliderThumb::getValue` (10), `updateObjects()` (10), `FMODAudioEngine` calls (9), `CCScale9Sprite.h` (11).
+- `getNormalImage()` on `CCMenuItemSpriteExtra` is not declared in its header. It may come from a cocos2d base class, which needs verifying.
+- Behaviour: `sliderChanged` discards its result (see above).
+
+### src/Audio/SFXBrowser (.h, .cpp): complete
+
+**`.cpp` behaviour.**
+- `create(id)`: `new`, `init`, autorelease, `delete` on failure. Correct.
+- `init(id)`:
+  - Calls `FLAlertLayer::init(150)`, which is undeclared (issue 5).
+  - Reads `GameManager::getGameVariable("0148")` for compact mode. This matches the declaration.
+  - Creates `m_mainLayer` as a new `CCLayer` and adds it to the popup. **This assigns the `SFXBrowser` shadow member** (issue 8). The base `FLAlertLayer::m_mainLayer` stays null, so any base method that uses it sees null. `AudioAssetsBrowser` takes the other approach and relies on the base's `m_mainLayer`. The two popups use different conventions.
+  - Creates a background, a button menu and a `LoadingCircleSprite::create()`, which is missing its required argument (issue 10). The loading circle is added to the popup, not `m_mainLayer`, which is inconsistent.
+  - Calls `trySetupSFXBrowser()`.
+- **The UI controls are never created.** `m_infoLabel`, `m_pageLabel`, `m_prevButton`, `m_nextButton`, `m_clearSearchButton`, `m_backButton`, `m_searchLabel`, `m_nameLabel`, `m_pathLabel` and `m_refreshButton` are declared in the header and used throughout the `.cpp`, but nothing in this file assigns them. The menu is created, but no buttons are added to it. **The first call to `setupList` writes to `m_infoLabel` and crashes**, because `init` leads straight into `setupSFXBrowser`, which calls `setupList`. Close, search, sort and paging are all unreachable through the UI as written.
+- `musicActionFailed`: hides the loading circle with a static call (issue 10). Shows a toast when not auto-updating, with the same behaviour as `MusicBrowser`.
+- `musicActionFinished`: same logic as `MusicBrowser`.
+- `onClearSearch`: clears the query and page, then `updateObjects(m_sortType)`, which matches the declaration.
+- `onClose`: notifies the delegate, disables the keypad and removes the layer.
+- `onCredits`: opens a `URLViewLayer` with the SFX artists list and shows it.
+- `onExitFolder`: moves to the parent folder, then recomputes the page for the selected item.
+- `onPage`:
+  - **Off by one.** `maxPage = (int)ceilf((float)(totalObjects / m_cellAmount))` divides as integers before `ceilf`, so the ceiling does nothing. With exact multiples it allows one empty trailing page. For example, 40 items at 20 per page allows index 2, which is empty. `updatePageLabel` uses `(total - 1) / cell`, which is correct.
+  - Paging before the first page calls `onExitFolder`. This looks intended.
+- `onSearch`: `SearchSFXPopup::create(query)` matches its declaration. Sets `m_delegate` (type not verified).
+- `onSorting`: `SelectSFXSortLayer::create(m_sortType)` and `layer->m_delegate = this`. Not verified against the declarations.
+- `onToggleCompactMode`: toggles the compact-mode variable, sets the page size, resets to page 0 and rebuilds. Signatures match.
+- `onUpdateLibrary`: same logic as `MusicBrowser`, using `tryUpdateSFXLibrary()`.
+- `registerWithTouchDispatcher`: targeted delegate at priority -500, swallowing touches.
+- `setTextPopupClosed`: same logic as `onClearSearch`.
+- `setupList(searchResult)`:
+  - Shows a version toast when the library version changed. Formats the info text and sets it on `m_infoLabel`, which is never created (see above).
+  - Hides the loading circle with a static call (issue 10).
+  - Releases the old SFX array and the old list, then retains the new search result and releases the old one. The order is correct.
+  - Sets visibility for the clear-search and back buttons, then the search and name labels, which are also never created.
+  - Builds the visible page with `startIdx = startIndex * cellAmount` and an exclusive `endIdx`. Correct.
+  - Creates a `CustomListView` and a `GJCommentListLayer` around the array, positions the list, shows the refresh button and calls `updatePageLabel()`.
+- `setupSFXBrowser()`: fetches the URL if needed, creates a search result, selects the folder (falling back to folder 1), sets the page from the selected SFX ID, then runs `setupList` with snap-to-selected on. Triggers a library update if not yet downloaded.
+- `shouldSnapToSelected()`: returns the flag.
+- `sortSelectClosed`: applies the chosen sort, resets to page 0, rebuilds. Reads `layer->m_sortType` (not verified).
+- `trySetupSFXBrowser()`: same logic as `MusicBrowser`, using the SFX library.
+- `updatePageLabel()`: correct page arithmetic. When empty, shows "No matches" and hides both arrows. Also writes to `m_pageLabel`, `m_prevButton` and `m_nextButton`, which are never created (see above).
+- Destructor: **empty.** `m_searchResult` and `m_sfxObjects` are retained and never released, so they leak.
+
+**Integrity.**
+- `#include "CCLabelBMFont.h"` (issue 11).
+- Compile errors from the cross-file issues: `FLAlertLayer::init(150)` (issue 5), `LoadingCircleSprite::create()` (10), static `hideCircle` calls (10).
+- Shadowing of `m_mainLayer` (issue 8).
+- Missing construction of ten UI members, which is a runtime crash in the first list build.
+
+### src/Audio/SFXBrowser (.h, .cpp): complete (header section below, `.cpp` section after the header)
 
 - Bases: `FLAlertLayer`, `SetTextPopupDelegate`, `SelectSFXSortDelegate`, `MusicDownloadDelegate`. All four headers are included, which is correct.
 - `SetTextPopup` is used as a parameter type, but `SetTextPopupDelegate.h` does not forward-declare it. It compiles only if another header is included first.
@@ -298,6 +394,6 @@ These affect more than one file and are listed here once.
 
 ## Tracker
 
-- **Progress:** `[11 / 1219 files audited]`
-- **Completed directories:** none yet. Root complete.
-- **Next queued batch:** `src/Audio/MusicBrowser.cpp`, `src/Audio/SFXBrowser.cpp`
+- **Progress:** `[15 / 1219 files audited]`
+- **Completed directories:** none yet. Root complete. `src/Audio` has 4 of 14 files complete (`AudioAssetsBrowser`, `FMODAudioState`, `FMODLevelVisualizer`, `GJSongBrowser`) plus `MusicBrowser` and `SFXBrowser` (.h and .cpp each).
+- **Next queued batch:** `src/Audio/FMODAudioEngine.h` and `src/Audio/FMODAudioEngine.cpp` (the .cpp is 44 KB, so it is read alone).
