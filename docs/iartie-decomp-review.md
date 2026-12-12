@@ -41,7 +41,7 @@ The README's claim of 608 `.h` and 608 `.cpp` files under `src/` checks out.
 
 ## Progress
 
-**[37 / 1219 files audited]**
+**[45 / 1219 files audited]**
 
 Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp), `src/Audio/MusicBrowser` (.h/.cpp) and `src/Audio/SFXBrowser` (.h/.cpp).
 
@@ -92,8 +92,17 @@ These affect more than one file and are listed here once.
     - `Delegates/CustomSongDelegate.h` declares `getActiveSongID` and `songIDChanged` without `virtual`. It does not declare `getLevelSettings` or `getSongFileName`, which `CustomSongCell` marks `override`.
     - `Delegates/TableViewCellDelegate.h` declares `getCellDelegateType`, `getSelectedCellIdx` and `shouldSnapToSelected` as virtual. It does not declare `cellPerformedAction`, which `CustomSFXCell.cpp:67` and `CustomSongCell.cpp:117` call.
 19. **`updateBGColor` is marked `override` in three cell classes.** `CustomSFXCell.h:16`, `CustomSongCell.h:17` and `CustomMusicCell.h:14` all use it. No base in the repo (`TableViewCell`, `CCLayer`, or any delegate header) declares `updateBGColor` as virtual. Other cells declare it without `override` (`AchievementCell.h:17`, `LevelCell.h:25`), so the keyword is probably the reconstruction error.
-20. **`TableViewCell` declares no `init()`.** `Cells/TableViewCell.h` declares a constructor, `updateVisibility` and a destructor. Subclasses still call `TableViewCell::init()` (`AchievementCell.cpp:29`, `CustomSFXCell.cpp:20`, `CustomSongCell.cpp:22`), and two mark their own `init()` as `override` (`GJLevelScoreCell.h:13`, `GJLocalLevelScoreCell.h:12`). The fix is `virtual bool init();` on `TableViewCell`.
-21. **Cells pass `this` as a callback target without inheriting the protocol.** The `FLAlertLayer::create` calls pass `this` as the target. `CommentCell` supports that by deriving `FLAlertLayerProtocol`. `GJMessageCell` and `GJRequestCell` do not derive it (`GJMessageCell.cpp:176`, `GJRequestCell.cpp:173`). `UploadActionPopup::create` takes an `UploadPopupDelegate*` as its first parameter (`UploadActionPopup.h:15`), and neither cell derives that type either (`GJMessageCell.cpp:138`, `GJRequestCell.cpp:134`). Each is a compile error. Add the protocols as bases.
+20. **`TableViewCell` declares no `init()`.** `Cells/TableViewCell.h` declares a constructor, `updateVisibility` and a destructor. Subclasses still call `TableViewCell::init()` (`AchievementCell.cpp:29`, `CustomSFXCell.cpp:20`, `CustomSongCell.cpp:22`), and two mark their own `init()` as `override` (`GJLevelScoreCell.h:13`, `GJLocalLevelScoreCell.h:12`). The fix is `virtual bool init();` on `TableViewCell`. `GJScoreCell.h:14`, `GJUserCell.h:15`, `GameCell.h:12` and `LevelCell.h:15` also declare `init() override`. A second base-class defect sits next to it: `TableViewCell.h:13` declares `~TableViewCell()` without `virtual`, so `LevelCell.h:17`'s `virtual ~LevelCell() override` does not compile. The base destructor needs to be virtual.
+21. **Cells pass `this` as a callback target without inheriting the protocol.** The `FLAlertLayer::create` calls pass `this` as the target. `CommentCell` supports that by deriving `FLAlertLayerProtocol`. `GJMessageCell` and `GJRequestCell` do not derive it (`GJMessageCell.cpp:176`, `GJRequestCell.cpp:173`). `UploadActionPopup::create` takes an `UploadPopupDelegate*` as its first parameter (`UploadActionPopup.h:15`), and neither cell derives that type either (`GJMessageCell.cpp:138`, `GJRequestCell.cpp:134`). Each is a compile error. Add the protocols as bases. `GJScoreCell.h:11` declares `FLAlert_Clicked` without deriving `FLAlertLayerProtocol`, and `GJUserCell.h:12` does the same.
+22. **Duplicate and undeclared enums.** Several enums are defined in more than one header, so any file that includes both fails to compile. Some referenced enums are not declared anywhere in the repo:
+    - `LeaderboardStat`: `Models/GJUserScore.h:17`, `Utils/GJEnums.h:1113`, `Layers/LeaderboardsLayer.h:14`.
+    - `SearchType`: `Utils/GJEnums.h:3`, `Models/GJSearchObject.h:5`.
+    - `GJDifficultyName`: `Utils/GJEnums.h:571`, `Sprites/GJDifficultySprite.h:9`.
+    - `GJLevelType`: `Utils/GJEnums.h:933`, `Models/GJGameLevel.h:10`.
+    - `DemonDifficultyType`: `Utils/GJEnums.h:395`, `Models/GJGameLevel.h:16`.
+    - `IconType` (issue 13) is another case of the same.
+    - Referenced but not declared: `LevelType` (`LevelCell.cpp:54`, `:116`) and `DifficultySize` (`LevelCell.cpp:343`).
+    Fix: one definition per enum, in `GJEnums.h`, and the other headers include it.
 
 **Checked and correct:** `CustomListView::create(entries, type, height, width)` takes height before width. `AudioAssetsBrowser::setupList` passes `220, 340`, which is correct for that signature. This was flagged as a possible mismatch during review and then resolved.
 
@@ -654,10 +663,126 @@ Sizes: `GJLevelScoreCell.cpp` 168 lines and `.h` 25; `GJLocalLevelScoreCell.cpp`
 
 **Integrity.** `CCMenuItemToggler.h` matches the calls in both message cells (`create` takes `(CCNode*, CCNode*, CCObject*, SEL_MenuHandler)` and `toggle(bool)` exists). `ProfilePage::create`, `GJMessagePopup::create`, `FriendRequestPopup::create`, `GameToolbox::pointsToString`, and `GameToolbox::msToTimeString(int, int)` all match their calls. `GJUserMessage` and `GJLocalScore` match their uses, apart from `m_currentScore` (above). The cells split on ownership: `GJLevelScoreCell` and `GJLocalLevelScoreCell` store without retaining, and `GJMessageCell` and `GJRequestCell` retain. The first pair needs the same fix as the second.
 
+### src/Cells: GJScoreCell, GJUserCell, GameCell, LevelCell (.h, .cpp): complete
+
+Sizes: `GJScoreCell.cpp` 261 lines and `.h` 28; `GJUserCell.cpp` 310 and `.h` 35; `GameCell.cpp` 76 and `.h` 25; `LevelCell.cpp` 790 and `.h` 42. All four derive from `TableViewCell` and redeclare its members (issue 14), so their layout code runs against zero sizes and null layers, as reconstructed. `LevelCell` has the most findings of any file so far in `src/Cells`.
+
+**`GJScoreCell` (.h, .cpp)**
+
+*High*
+1. `score->m_leaderboardStat` (`.cpp` lines 99–100) is not a member of `GJUserScore`. The class has `m_leaderboardMode`, a bool (`GJUserScore.h:89`). Compile error. The switch at lines 99–116 cannot run as written.
+2. `GJUserScore::isCurrentUser(score)` (line 78) calls an instance method statically (`GJUserScore.h:31`). Issue 12 pattern.
+3. `loadFromScore` does not check `score` for null, and line 34 dereferences it.
+4. `m_score = score;` (line 32) stores the pointer without retaining it. `onViewProfile`, `onMoreLevels` and `FLAlert_Clicked` read it later, and the destructor (lines 261–262) does not release it. Same ownership split as `GJLevelScoreCell`.
+5. Shadowed members (issue 14, `.h` lines 25–28). `m_mainLayer` at line 31 is null as reconstructed, so `loadFromScore` crashes on entry.
+6. `init() override` (`.h` line 14, issue 20).
+7. `GameLevelManager::sharedState()->banUser` (line 200). `GameLevelManager.h` is absent from the repo (issue 15).
+8. `CCMenuItemSpriteExtra::create` with three arguments (line 65). Base-class arity issue.
+
+*Medium*
+9. `onViewProfile` dereferences `director->getRunningScene()` (lines 236–237) with no null check.
+10. The ban path cannot run. `onBan` (lines 204–206) is empty, and nothing in this file creates the alert with tag 101 that `FLAlert_Clicked` (line 199) checks for.
+11. `onMoreLevels` (lines 212–217), `onBan` and `onCheck` are not bound to any menu item in `loadFromScore`, so they are dead as written.
+12. `playerPos` (line 68) is read before the type-2 move at lines 74–76. The name and stat labels keep the old position, while only the player sprite moves.
+
+*Low*
+13. `onBan` and `onCheck` contain only `//Empty func` (lines 205, 209).
+14. `scoreType` is compared with bare numbers 1 and 2 (lines 55, 74, 80, 230), and the file does not name them.
+15. `std::swap` (lines 103, 107, 111) is used without `<utility>` or `<algorithm>`. It compiles only if a transitive include supplies it.
+
+**`GJUserCell` (.h, .cpp)**
+
+*High*
+1. Release before retain (lines 38–41, then 47–48). If the same score is reloaded and holds the only reference, `release()` frees it and `retain()` writes to freed memory. Same risk as `GJMessageCell` and `GJRequestCell`.
+2. Shadowed members (issue 14, `.h` lines 32–35). `m_mainLayer` (line 36) is null as reconstructed, so `loadFromScore` crashes on entry. `m_width` and `m_height` are zero in every positioning expression (lines 56, 94, 100, 110, 118).
+3. `init() override` (`.h` line 15, issue 20).
+4. `ButtonSprite::create` with nine arguments (lines 90, 96), against a one-argument declaration (issue 16).
+5. `FLAlertLayer::create` with six arguments and `this` first (lines 182, 204, 230). `FLAlertLayer.h` declares only the three-argument form, and it types the description as `const std::string*` where these calls pass a `const char*` (issues 16, 21).
+6. Missing protocol bases (issue 21). `UploadActionPopup::create(this, …)` (lines 150, 162, 170) and `manager->m_uploadActionDelegate = this` (lines 144, 156, 168) pass a `GJUserCell*` where an upload delegate is expected.
+7. `GameLevelManager` members `unblockUser`, `removeFriend`, `deleteSentFriendRequest`, `friendRequestFromAccountID` and `m_uploadActionDelegate` are not declared in the repo (issue 15).
+
+*Medium*
+8. The tag 3 branch (lines 166–173) does not clear the previous popup's delegate, unlike tags 1 and 2 (lines 146–148, 158–160). It also overwrites `m_uploadPopup` without closing the old popup, as `GJMessageCell` does.
+9. `CCMenuItemSpriteExtra::create` with three arguments at lines 80, 91, 97, 107 and 115.
+10. `onClosePopup` (lines 194–197) clears `m_uploadPopup` without checking that `popup` is the current one.
+11. `loadFromScore` writes `"Unknown"` into the shared score (line 74), so every later reader sees that name.
+12. `uploadActionFinished` compares `response` with the bare numbers 30, 33 and 35 (lines 293–298). The file does not define them.
+
+*Low*
+13. `m_userName` goes into rich-text alert markup unescaped (lines 207, 233). A name containing tags such as `</c>` changes how the alert renders.
+14. `CCString::createWithFormat(...)->getCString()` (lines 207, 233) passes a pointer owned by an autorelease pool into `FLAlertLayer::create`. That is safe only if the alert copies the string before the pool drains.
+15. `onRemoveFriend`, `onCancelFriendRequest` and `onUnblockUser` repeat the same guard and alert setup. One helper would remove the duplication.
+
+**`GameCell` (.h, .cpp)**
+
+*High*
+1. Shadowed members (issue 14, `.h` lines 20–24). `loadFromString` (line 25), the layout at line 59 and `updateBGColor` (lines 66–73) all run against null or zero members, as reconstructed.
+2. `init() override` (`.h` line 12, issue 20).
+3. The `CCSprite::create` result is not checked (line 48). A missing `promo_*.png` gives a null sprite, which line 51 passes straight into `CCMenuItemSpriteExtra::create`.
+
+*Medium*
+4. The promo link ignores its input. All six branches of the prefix chain (lines 30–42) assign `https://www.geometrydash.com/game/`, and `str` is never appended. Every promo opens the same generic page.
+5. The prefix chain is dead logic, because all six branches produce the same string.
+
+*Low*
+6. `str` goes into an asset path (line 47) with no validation.
+7. `draw()` (lines 11–17) draws only the top line. Every other score cell draws both.
+8. Even rows use blue `(0, 0, 255)` (line 70). Other cells use the brown palette (`GJScoreCell.cpp:254, 256`). Confirm whether this is intended.
+9. `m_unk230` (`.h` line 25, set at `.cpp` line 20) is never read in this file.
+10. `CCMenu::create(menuItem, nullptr)` (line 57) passes `nullptr` through the variadic terminator, as `CustomSongCell.cpp:74` does.
+
+*Verified:* `CCMenuItemSpriteExtra::create` with four arguments (line 51) matches its declaration. `m_colorEnabled` and `m_animationEnabled` exist (`CCMenuItemSpriteExtra.h:34–35`), and `setSizeMult` exists (line 21).
+
+**`LevelCell` (.h, .cpp)**
+
+*High, compile errors as reconstructed*
+1. `new LevelCell(" ", width, height)` (`.cpp` line 15). The header declares no constructor, so the only one is the implicit default. Nothing takes `(const char*, float, float)`.
+2. `m_levelType` is used (lines 51, 54, 116) but is declared neither in `LevelCell.h` nor in `TableViewCell.h`.
+3. `LevelType::Editor` (lines 54, 116). No `LevelType` is declared in the repo. The enum is `GJLevelType` (`GJGameLevel.h:10`, `GJEnums.h:933`).
+4. `DifficultySize::Short` (line 343). No `DifficultySize` is declared in the repo. `GJDifficultySprite::create` takes a `GJDifficultyName` (`GJDifficultySprite.h:24`).
+5. `GJGameLevel::getCoinKey(m_level, i)` (line 405). `getCoinKey` is an instance method taking one `int` (`GJGameLevel.h:42`). Issue 12 pattern.
+6. `virtual ~LevelCell() override;` (`.h` line 17). `TableViewCell`'s destructor is not virtual (`TableViewCell.h:13`), so `override` on it is rejected.
+7. `init() override` (`.h` line 15, issue 20).
+8. `creatorLabel->setEnabled(false)` (line 245). `setEnabled` is a `CCMenuItem` method, and `creatorLabel` is a `CCLabelBMFont`. The intent was to disable the creator button. That button is created after this line (line 248) and stays enabled.
+9. `sender->getTag()` (line 716). `sender` is a `CCObject*`, and in cocos2d 2.x `getTag` belongs to `CCNode`. The cocos2d headers are not in the repo, so this comes from knowledge of the API and is not checked here.
+10. `cellPerformedAction` (line 720) is not declared in `TableViewCellDelegate` (issue 18).
+11. `ButtonSprite::create` with eight arguments (lines 152, 177, 189, 201, 213, 631) and `FLAlertLayer::create` with six (lines 729–736). Issue 16.
+
+*High, logic as reconstructed*
+12. `loadFromLevel` dereferences `level` (line 51) with no null check.
+13. `onViewProfile` (lines 747–753) dereferences `m_level` with no check and reads only the raw account ID. The creator path (lines 229–234) falls back to `accountIDForUserID` when the raw ID is 0. A level whose account needs that lookup shows a live creator button that opens nothing.
+14. `m_listType` and `m_compactView` are private with no setter in `LevelCell.h`. As shown, nothing can set them, so the compact layout (lines 86, 95, 256, 278, 320, 411, 537, 557) and the editor layout that needs `m_listType == 4` (lines 176, 716) cannot be reached from this file.
+15. Shadowed members (issue 14, `.h` lines 34, 37, 38: `m_backgroundLayer`, `m_width`, `m_height`). `updateBGColor` (line 757) dereferences a null `m_backgroundLayer`, as reconstructed.
+
+*Medium*
+16. `updateCellMode` (line 764) dereferences `m_mainMenu`, which is null if the method is called before `loadFromLevel`.
+17. `onClick` (line 726) dereferences `m_level` with no check.
+18. `loadCustomLevelCell` (line 117) copies the whole level string just to test whether it is empty. On large levels that costs time for nothing; a reference would do.
+19. The View button, time, length and song layout is written twice, once in `loadCustomLevelCell` and once in `loadLocalLevelCell`. Each copy can drift from the other.
+
+*Low*
+20. `loadCustomLevelCell` runs about 500 lines. The `random - seed` obfuscation subtraction repeats about twenty times inline. One accessor would remove the repetition.
+21. Magic numbers: `22` as the game-version cutoff (lines 128, 726), `5` as the moon length (line 353), `40000` as the object-count threshold (line 579), and label widths and scales throughout.
+22. `xOffset` (line 581) is declared and never used.
+23. `labelOffset` (lines 452–457) is computed, set to the same value again, and never read.
+24. `m_cellDrawn` is read in `draw()` (line 35) but never set to true anywhere in this file, so the draw path always runs.
+25. `m_unkFloat` (`.h` line 42) is never used.
+26. `delete cell` after a failed `init()` (line 20). Cocos objects are normally released, not deleted. This is safe only because `cell` was never autoreleased.
+27. `init()` (lines 24–32) repeats the member default initializers from the header.
+28. `updateCellMode` relies on tags 0–4, which must match the tags set at lines 165, 185, 197, 209 and 221. The coupling is implicit.
+
+*Verified:* `CCMenuItemToggler::create` with four arguments (line 66) and `toggle(bool)` (line 73) match their declarations. `CCMenuItemSpriteExtra::create` with four arguments (lines 157, 179, 191, 203, 215, 248, 632) matches. `getSongName()` returns `std::string` (`GJGameLevel.h:47`), and `lengthKeyToString(int)` is static (`GJGameLevel.h:51`). `ProfilePage::create(int, bool)` (line 750) matches.
+
+**Integrity.** Three cells in this batch (`GJUserCell`, `LevelCell` and `GJScoreCell`) call a `GameLevelManager` that is missing from the repo, so their calls cannot be checked here (issue 15). The `GJUserScore` field checks above come from `Models/GJUserScore.h`. `GJScoreCell`'s member `m_leaderboardStat` is the only undeclared field found in that file.
+
 ---
 
 ## Tracker
 
-- **Progress:** `[37 / 1219 files audited]`
-- **Completed directories:** `src/Audio` (14 of 14). Root complete. `src/Cells`: 20 of 46 (`AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell`, `CustomSFXCell`, `CustomSongCell`, `GJLevelScoreCell`, `GJLocalLevelScoreCell`, `GJMessageCell`, `GJRequestCell`, .h and .cpp).
-- **Next queued batch:** `src/Cells/GJScoreCell`, `GJUserCell`, `GameCell` and `LevelCell` (.h and .cpp), 8 files, in manifest order.
+---
+
+## Tracker
+
+- **Progress:** `[45 / 1219 files audited]`
+- **Completed directories:** `src/Audio` (14 of 14). Root complete. `src/Cells`: 28 of 46 (`AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell`, `CustomSFXCell`, `CustomSongCell`, `GJLevelScoreCell`, `GJLocalLevelScoreCell`, `GJMessageCell`, `GJRequestCell`, `GJScoreCell`, `GJUserCell`, `GameCell`, `LevelCell`, .h and .cpp).
+- **Next queued batch:** `src/Cells/LevelListCell`, `ListCell`, `MapPackCell` and `OptionsCell` (.h and .cpp), 8 files, manifest lines 46–53 (checked against `/home/claude/iartie/manifest.txt`).
