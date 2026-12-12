@@ -37,6 +37,7 @@ Status key:
 
 | Commit SHA | Branch | Agent / Author | Linked Bugs | Summary |
 |---|---|---|---|---|
+| `534ecbe` | `claude-workflow/master` | Claude / docs | — | iArtie review batch 3: `src/Audio/MusicBrowser` and `SFXBrowser` (.h/.cpp), 15 of 1219 files. Adds issues 9–11 (FMODAudioEngine call mismatches, other compile-level signature mismatches, missing includes). SFXBrowser never builds its UI controls, so the first list build crashes. |
 | `bcc5d4e` | `claude-workflow/master` | Claude / docs | — | Added `docs/iartie-decomp-review.md`: in-progress audit of iArtie/gd-2.2081-decompiled at `d08ca95` (11 of 1219 files; 8 cross-file integrity issues). Also indexed in `docs/README.md`. |
 | `15a765c` | `claude-implementation/gemini-merge-gamemode-fixes` | Claude / merge | `BUG-025`, `BUG-026`, `BUG-027` | Updated bug log: decorative IDs fixed (`BUG-025`); hazard IDs (`BUG-026`) and Blast maze (`BUG-027`) open |
 | `cd882e2` | `claude-implementation/gemini-merge-gamemode-fixes` | Claude / merge | `BUG-025` | Removed 34 decorative/non-solid IDs from solid-block list in `LevelParser.cpp` |
