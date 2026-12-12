@@ -1,4 +1,5 @@
 #include "PhysicsEngine.hpp"
+#include "../gdkernel/GdCubeKernel.hpp"
 #include "../pathfinder/RestartSearch.hpp"
 
 #include <algorithm>
@@ -8,6 +9,8 @@
 #include <utility>
 #include <cmath>
 #include <sstream>
+#include <queue>
+#include <unordered_map>
 #include <vector>
 
 namespace geodan::hitboarder {
@@ -44,11 +47,11 @@ struct BeamBranch {
     std::vector<InputWindow> inputWindows;
 };
 
-constexpr double kGravityCube = -2793.0;
-constexpr double kJumpVelCube = 573.0;
+constexpr double kGravityCube = geodan::gdkernel::kCubeGravity1x;
+constexpr double kJumpVelCube = geodan::gdkernel::kCubeJumpVel1x;
 constexpr double kGravityShip = -980.0;
 constexpr double kThrustShip  = 1120.0;
-constexpr double kMaxFallVel  = -810.0;
+constexpr double kMaxFallVel  = geodan::gdkernel::kCubeMaxFallVel;
 constexpr double kMaxRiseVel  = 810.0;
 
 void applyPortal(PlayerState& state, PortalKind kind) noexcept {
@@ -861,146 +864,118 @@ void annotateReachability(
     }
 }
 
-// Everything a replay needs that does not change between attempts.
-struct RestartContext {
-    const HitboarderSummary& summary;
-    const SimulationParams& params;
-    PlayerState initial;
-    double targetEndX = 0.0;
-    uint32_t maxTicks = 0;
-    double maxBorderW = 0.0;
-    double maxPortalW = 0.0;
-    double maxInterW = 0.0;
-};
+struct StateKey {
+    int32_t xBucket = 0;
+    int32_t yBucket = 0;
+    int32_t vyBucket = 0;
+    uint8_t mode = 0;
+    uint8_t speed = 0;
+    uint8_t flags = 0;
 
-struct ReplayOutcome {
-    bool reachedEnd = false;
-    size_t deathIndex = 0;   // decision at which the player died (or ran out of time)
-    BeamBranch branch;       // the replayed path up to the death or the end
-};
-
-// Replays decisions from the level start. decisions[i] != 0 means holding during decision i.
-// Each decision covers params.decisionStepTicks ticks. Deterministic in decisions[0..death].
-ReplayOutcome replayDecisions(const RestartContext& ctx, const std::vector<uint8_t>& decisions) {
-    ReplayOutcome out;
-    BeamBranch& b = out.branch;
-    b.state = ctx.initial;
-    b.timeline.push_back(ctx.initial);
-
-    const uint32_t decisionTicks = std::max<uint32_t>(1, ctx.params.decisionStepTicks);
-    const std::span<const BorderBox> allBorders(ctx.summary.borders);
-    const std::span<const PortalObject> allPortals(ctx.summary.portals);
-    const std::span<const InteractiveObject> allInteractives(ctx.summary.interactives);
-    bool prevHolding = false;
-
-    for (size_t i = 0; i < decisions.size(); ++i) {
-        if (b.state.tick >= ctx.maxTicks) {
-            out.deathIndex = i; // out of time: treated as a dead end
-            return out;
-        }
-
-        const double winMinX = b.state.x - 45.0;
-        const double winMaxX = b.state.x + 280.0;
-        auto [bBegin, bEnd] = rangeOverlappingX(allBorders, winMinX, winMaxX, ctx.maxBorderW);
-        auto [pBegin, pEnd] = rangeOverlappingX(allPortals, winMinX, winMaxX, ctx.maxPortalW);
-        auto [iBegin, iEnd] = rangeOverlappingX(allInteractives, winMinX, winMaxX, ctx.maxInterW);
-        const std::span<const BorderBox> localBorders(bBegin, bEnd);
-        const std::span<const PortalObject> localPortals(pBegin, pEnd);
-        const std::span<const InteractiveObject> localInteractives(iBegin, iEnd);
-
-        double localCeiling = std::max(ctx.params.ceilingY, 330.0);
-        for (const auto& bb : localBorders) {
-            if (bb.kind == BorderKind::RedLethal) continue;
-            if (bb.bounds.maxY + 120.0 > localCeiling) {
-                localCeiling = bb.bounds.maxY + 120.0;
-            }
-        }
-        if (b.state.verticalTravelDir != 0) {
-            localCeiling = std::max(localCeiling, 20000.0);
-        }
-
-        const bool holdNow = decisions[i] != 0;
-        double minClearanceInStep = 1e9;
-
-        for (uint32_t s = 0; s < decisionTicks; ++s) {
-            const bool clickNow = (s == 0) && holdNow && !prevHolding;
-            bool triggeredOrb = false;
-            bool gotCoin = false;
-            double nearestDist = 1e9;
-
-            if (!PhysicsEngine::stepTick(
-                b.state, holdNow, clickNow,
-                localBorders, localPortals, localInteractives,
-                ctx.params.floorY, localCeiling,
-                triggeredOrb, gotCoin, nearestDist)) {
-                out.deathIndex = i;
-                return out;
-            }
-
-            minClearanceInStep = std::min(minClearanceInStep, nearestDist);
-            if (gotCoin) {
-                b.collectedCoin = true;
-            }
-
-            if (clickNow) {
-                b.clickCount += 1;
-                b.strain += 1.0;
-
-                const double vxNow = std::max(250.0, speedUnitsPerSec(b.state.speed));
-                const double safeClearance = std::clamp(nearestDist, 6.0, 65.0);
-                double estWindowMs = (safeClearance / vxNow) * 1000.0;
-                if (triggeredOrb) {
-                    estWindowMs *= 0.85;
-                }
-                estWindowMs = std::clamp(estWindowMs, 4.1667, 150.0);
-
-                b.inputWindows.push_back(InputWindow{
-                    .startTick = b.state.tick,
-                    .endTick = b.state.tick,
-                    .timeSec = b.state.timeSec,
-                    .x = b.state.x,
-                    .gamemode = b.state.gamemode,
-                    .isHoldAction = true,
-                    .isOrbOrPad = triggeredOrb,
-                    .validTickSpan = std::max<uint32_t>(1, static_cast<uint32_t>(std::round(estWindowMs / (kDt * 1000.0)))),
-                    .windowDurationMs = estWindowMs,
-                    .rollingCps = 0.0,
-                    .nearestHazardDist = nearestDist
-                });
-            }
-
-            if (b.timeline.empty() || (b.state.tick - b.timeline.back().tick) >= 12) {
-                b.timeline.push_back(b.state);
-            }
-            if (b.state.x >= ctx.targetEndX) {
-                break;
-            }
-        }
-
-        if (b.state.gamemode == Gamemode::Ship ||
-            b.state.gamemode == Gamemode::Wave ||
-            b.state.gamemode == Gamemode::UFO) {
-            b.strain += std::abs(b.state.y - 150.0) * 0.0015;
-        }
-        if (minClearanceInStep < 25.0) {
-            b.strain += (25.0 - minClearanceInStep) * 0.02;
-        }
-        prevHolding = holdNow;
-
-        if (b.state.x >= ctx.targetEndX) {
-            out.reachedEnd = true;
-            return out;
-        }
+    bool operator==(const StateKey& o) const noexcept {
+        return xBucket == o.xBucket &&
+               yBucket == o.yBucket &&
+               vyBucket == o.vyBucket &&
+               mode == o.mode &&
+               speed == o.speed &&
+               flags == o.flags;
     }
+};
 
-    out.deathIndex = decisions.empty() ? 0 : decisions.size() - 1; // ran out of decisions
-    return out;
+struct StateKeyHash {
+    size_t operator()(const StateKey& k) const noexcept {
+        size_t h = static_cast<size_t>(static_cast<uint32_t>(k.xBucket)) * 2654435761ULL;
+        h ^= static_cast<size_t>(static_cast<uint32_t>(k.yBucket)) * 2246822519ULL + (h << 6) + (h >> 2);
+        h ^= static_cast<size_t>(static_cast<uint32_t>(k.vyBucket)) * 3266489917ULL + (h << 6) + (h >> 2);
+        h ^= (static_cast<size_t>(k.mode) << 16) | (static_cast<size_t>(k.speed) << 8) | static_cast<size_t>(k.flags);
+        return h;
+    }
+};
+
+StateKey makeStateKey(const PlayerState& s) noexcept {
+    const uint8_t dirBits = static_cast<uint8_t>(std::clamp<int>(s.verticalTravelDir + 1, 0, 2));
+    const uint8_t flags = static_cast<uint8_t>(
+        (s.gravityFlipped ? 1u : 0u) |
+        (s.isMini ? 2u : 0u) |
+        (s.isDual ? 4u : 0u) |
+        (s.isGrounded ? 8u : 0u) |
+        (s.isHolding ? 16u : 0u) |
+        (dirBits << 5)
+    );
+    return StateKey{
+        .xBucket = static_cast<int32_t>(std::floor(s.x / 15.0)),
+        .yBucket = static_cast<int32_t>(std::floor(s.y / 6.0)),
+        .vyBucket = static_cast<int32_t>(std::floor(s.vy / 60.0)),
+        .mode = static_cast<uint8_t>(s.gamemode),
+        .speed = static_cast<uint8_t>(s.speed),
+        .flags = flags
+    };
+}
+
+struct BucketEntry {
+    uint32_t inputs = 0;
+    double x = 0.0;
+};
+
+struct SearchNode {
+    PlayerState state{};
+    uint32_t inputs = 0;
+    double strain = 0.0;
+    uint32_t clickCount = 0;
+    double minClearance = 1e9;
+    bool collectedCoin = false;
+    bool usedTriggerBypass = false;
+    std::vector<PlayerState> timeline;
+    std::vector<InputWindow> inputWindows;
+};
+
+double searchHeuristic(const SearchNode& n) noexcept {
+    return n.state.x - static_cast<double>(n.inputs) * 32.0 - n.strain * 6.0;
+}
+
+struct SearchNodeLess {
+    bool operator()(const SearchNode& a, const SearchNode& b) const noexcept {
+        const double sa = searchHeuristic(a);
+        const double sb = searchHeuristic(b);
+        if (std::abs(sa - sb) > 1e-6) return sa < sb;
+        if (std::abs(a.state.x - b.state.x) > 1e-6) return a.state.x < b.state.x;
+        if (a.inputs != b.inputs) return a.inputs > b.inputs;
+        if (std::abs(a.state.y - b.state.y) > 1e-6) return a.state.y < b.state.y;
+        if (std::abs(a.state.vy - b.state.vy) > 1e-6) return a.state.vy < b.state.vy;
+        if (a.state.isHolding != b.state.isHolding) return a.state.isHolding > b.state.isHolding;
+        return a.state.gravityFlipped > b.state.gravityFlipped;
+    }
+};
+
+void computeCpsMetrics(CandidatePath& path) noexcept {
+    if (path.inputWindows.empty()) {
+        path.peakCps = 0.0;
+        path.averageCps = 0.0;
+        return;
+    }
+    const double totalSec = path.timeline.empty()
+        ? std::max(0.25, path.inputWindows.back().timeSec)
+        : std::max(0.25, path.timeline.back().timeSec);
+    path.averageCps = static_cast<double>(path.inputWindows.size()) / totalSec;
+
+    double peak = 0.0;
+    for (size_t i = 0; i < path.inputWindows.size(); ++i) {
+        const double t0 = path.inputWindows[i].timeSec;
+        size_t count = 0;
+        for (size_t j = i; j < path.inputWindows.size() && path.inputWindows[j].timeSec <= t0 + 1.0; ++j) {
+            ++count;
+        }
+        const double localCps = static_cast<double>(count);
+        path.inputWindows[i].rollingCps = localCps;
+        peak = std::max(peak, localCps);
+    }
+    path.peakCps = peak;
 }
 
 } // namespace
 
-// Restart search solver: each attempt replays the level from the start, with one
-// hold/release decision per decisionStepTicks. A death marks its trajectory impossible.
+// Best-first state-space search over 240 TPS trajectories with input-budget passes,
+// state-bucket dominance pruning, and a strict ceiling cap.
 void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& params) {
     summary.candidatePaths.clear();
     applyStaticTriggers(summary);
@@ -1009,8 +984,7 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     const double maxPortalW = maxWidthOf(std::span<const PortalObject>(summary.portals));
     const double maxInterW = maxWidthOf(std::span<const InteractiveObject>(summary.interactives));
 
-    // Floor: the top of the solid block under the start (x 0..30), if any. Otherwise params.floorY.
-    // The start then sits on that top instead of inside the block.
+    // Snap initial floor to top of solid block under spawn (x in 0..30), if present.
     SimulationParams local = params;
     double groundTop = -1e9;
     for (const auto& b : summary.borders) {
@@ -1037,55 +1011,248 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     initial.gravityFlipped = summary.metadata.startsFlippedGravity;
     initial.isDual = summary.metadata.startsDual;
     initial.isGrounded = !initial.gravityFlipped;
+    initial.isHolding = false;
 
-    const RestartContext ctx{summary, local, initial, targetEndX, maxTicks, maxBorderW, maxPortalW, maxInterW};
-    const uint32_t decisionTicks = std::max<uint32_t>(1, params.decisionStepTicks);
-    const size_t maxDecisions = maxTicks / decisionTicks + 2;
+    const std::span<const BorderBox> allBorders(summary.borders);
+    const std::span<const PortalObject> allPortals(summary.portals);
+    const std::span<const InteractiveObject> allInteractives(summary.interactives);
 
-    ReplayOutcome success;
-    bool haveSuccess = false;
-    double furthestX = 0.0;
-    const geodan::pathfinder::SimulateAttempt sim = [&](const std::vector<uint8_t>& choices) {
-        ReplayOutcome o = replayDecisions(ctx, choices);
-        furthestX = std::max(furthestX, o.branch.state.x);
-        if (o.reachedEnd) {
-            success = std::move(o);
-            haveSuccess = true;
-            return geodan::pathfinder::AttemptResult{true, 0};
-        }
-        return geodan::pathfinder::AttemptResult{false, o.deathIndex};
-    };
+    const size_t totalExpansionBudget = std::max<size_t>(200000, params.maxStateExpansions);
+    std::vector<uint32_t> passes = params.inputPasses;
+    if (passes.empty()) {
+        passes = {120, 100, 70, 60};
+    }
 
-    // Input passes: search with each budget in turn. Each pass keeps the route it finds, and a
-    // pass that finds nothing leaves the previous route in place.
-    std::vector<uint8_t> bestRoute;
-    ReplayOutcome bestOutcome;
     bool haveBest = false;
-    size_t attemptsLeft = params.maxRestartAttempts;
-    size_t totalAttempts = 0;
+    BeamBranch bestRoute{};
+    uint32_t bestInputs = 0;
+    double furthestX = 0.0;
+    size_t totalExpansions = 0;
     std::ostringstream passLog;
-    for (uint32_t budget : params.inputPasses) {
-        if (attemptsLeft == 0) break;
-        geodan::pathfinder::RestartSearchResult pass =
-            geodan::pathfinder::searchWithRestarts(maxDecisions, sim, attemptsLeft, budget);
-        attemptsLeft -= std::min(attemptsLeft, pass.attempts);
-        totalAttempts += pass.attempts;
-        if (pass.found && haveSuccess) {
-            bestRoute = pass.path;
-            bestOutcome = std::move(success);
-            haveBest = true;
-            passLog << "[" << budget << ": " << geodan::pathfinder::countInputs(pass.path) << " inputs] ";
-        } else {
-            passLog << "[" << budget << ": none] ";
-            break;
+
+    auto lastPreviewEmit = std::chrono::steady_clock::now() - std::chrono::milliseconds(50);
+    std::vector<BeamBranch> previewStub;
+    BeamBranch furthestStub{.state = initial, .timeline = {initial}};
+    emitLiveSnapshot(summary, previewStub, furthestStub, targetEndX, 0, params.progressCallback);
+
+    for (size_t passIdx = 0; passIdx < passes.size() && totalExpansions < totalExpansionBudget; ++passIdx) {
+        const uint32_t maxInputs = passes[passIdx];
+        const size_t remainingPasses = passes.size() - passIdx;
+        const size_t passBudget = std::max<size_t>(
+            10000,
+            (totalExpansionBudget - totalExpansions) / remainingPasses
+        );
+
+        std::priority_queue<SearchNode, std::vector<SearchNode>, SearchNodeLess> open;
+        std::unordered_map<StateKey, std::vector<BucketEntry>, StateKeyHash> visited;
+        visited.reserve(65536);
+
+        SearchNode root{};
+        root.state = initial;
+        root.timeline.push_back(initial);
+        visited[makeStateKey(initial)].push_back(BucketEntry{0, initial.x});
+        open.push(std::move(root));
+
+        bool passFound = false;
+        SearchNode passWinner{};
+        size_t passExpansions = 0;
+
+        while (!open.empty() && passExpansions < passBudget && totalExpansions < totalExpansionBudget) {
+            SearchNode node = std::move(const_cast<SearchNode&>(open.top()));
+            open.pop();
+            ++passExpansions;
+            ++totalExpansions;
+
+            if (node.state.x > furthestX) {
+                furthestX = node.state.x;
+                furthestStub.state = node.state;
+                furthestStub.strain = node.strain;
+                furthestStub.clickCount = node.clickCount;
+                furthestStub.timeline = node.timeline;
+            }
+
+            if (params.progressCallback && (passExpansions & 1023u) == 0u) {
+                const auto now = std::chrono::steady_clock::now();
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPreviewEmit).count() >= 28) {
+                    lastPreviewEmit = now;
+                    emitLiveSnapshot(summary, previewStub, furthestStub, targetEndX, node.state.tick, params.progressCallback);
+                }
+            }
+
+            if (node.state.x >= targetEndX) {
+                passFound = true;
+                passWinner = std::move(node);
+                break;
+            }
+
+            if (node.state.tick >= maxTicks) {
+                continue;
+            }
+
+            const double winMinX = node.state.x - 45.0;
+            const double winMaxX = node.state.x + 280.0;
+            auto [bBegin, bEnd] = rangeOverlappingX(allBorders, winMinX, winMaxX, maxBorderW);
+            auto [pBegin, pEnd] = rangeOverlappingX(allPortals, winMinX, winMaxX, maxPortalW);
+            auto [iBegin, iEnd] = rangeOverlappingX(allInteractives, winMinX, winMaxX, maxInterW);
+            const std::span<const BorderBox> localBorders(bBegin, bEnd);
+            const std::span<const PortalObject> localPortals(pBegin, pEnd);
+            const std::span<const InteractiveObject> localInteractives(iBegin, iEnd);
+
+            // Strict ceiling cap: never raise localCeiling for normal horizontal geometry.
+            double localCeiling = std::max(local.ceilingY, 330.0);
+            if (node.state.verticalTravelDir != 0) {
+                localCeiling = std::max(localCeiling, 20000.0);
+            }
+
+            const bool fineStep =
+                node.state.gamemode == Gamemode::Wave ||
+                node.state.gamemode == Gamemode::Ship ||
+                node.state.speed == SpeedTier::Faster3x ||
+                node.state.speed == SpeedTier::Fastest4x ||
+                node.minClearance < 45.0;
+            const uint32_t stepTicks = fineStep ? 1 : std::max<uint32_t>(3, params.decisionStepTicks);
+
+            for (int holdChoice = 0; holdChoice <= 1; ++holdChoice) {
+                const bool holdNow = (holdChoice == 1);
+                const uint32_t inputDelta = (holdNow != node.state.isHolding) ? 1u : 0u;
+                if (node.inputs + inputDelta > maxInputs) {
+                    continue;
+                }
+
+                SearchNode next = node;
+                next.inputs += inputDelta;
+
+                bool alive = true;
+                double minClearanceInStep = 1e9;
+
+                for (uint32_t s = 0; s < stepTicks; ++s) {
+                    const bool clickNow = (s == 0) && holdNow && !node.state.isHolding;
+                    bool triggeredOrb = false;
+                    bool gotCoin = false;
+                    double nearestDist = 1e9;
+
+                    if (!PhysicsEngine::stepTick(
+                        next.state, holdNow, clickNow,
+                        localBorders, localPortals, localInteractives,
+                        local.floorY, localCeiling,
+                        triggeredOrb, gotCoin, nearestDist)) {
+                        alive = false;
+                        break;
+                    }
+
+                    minClearanceInStep = std::min(minClearanceInStep, nearestDist);
+                    if (gotCoin) {
+                        next.collectedCoin = true;
+                    }
+
+                    if (clickNow) {
+                        next.clickCount += 1;
+                        next.strain += 1.0;
+
+                        const double vxNow = std::max(250.0, speedUnitsPerSec(next.state.speed));
+                        const double safeClearance = std::clamp(nearestDist, 6.0, 65.0);
+                        double estWindowMs = (safeClearance / vxNow) * 1000.0;
+                        if (triggeredOrb) {
+                            estWindowMs *= 0.85;
+                        }
+                        estWindowMs = std::clamp(estWindowMs, 4.1667, 150.0);
+
+                        next.inputWindows.push_back(InputWindow{
+                            .startTick = next.state.tick,
+                            .endTick = next.state.tick,
+                            .timeSec = next.state.timeSec,
+                            .x = next.state.x,
+                            .gamemode = next.state.gamemode,
+                            .isHoldAction = true,
+                            .isOrbOrPad = triggeredOrb,
+                            .validTickSpan = std::max<uint32_t>(1, static_cast<uint32_t>(std::round(estWindowMs / (kDt * 1000.0)))),
+                            .windowDurationMs = estWindowMs,
+                            .rollingCps = 0.0,
+                            .nearestHazardDist = nearestDist
+                        });
+                    }
+
+                    if (next.timeline.empty() || (next.state.tick - next.timeline.back().tick) >= 12) {
+                        next.timeline.push_back(next.state);
+                    }
+                    if (next.state.x >= targetEndX) {
+                        break;
+                    }
+                }
+
+                if (!alive) {
+                    continue;
+                }
+
+                next.minClearance = minClearanceInStep;
+                if (next.state.gamemode == Gamemode::Ship ||
+                    next.state.gamemode == Gamemode::Wave ||
+                    next.state.gamemode == Gamemode::UFO) {
+                    next.strain += std::abs(next.state.y - 150.0) * 0.0015;
+                }
+                if (minClearanceInStep < 25.0) {
+                    next.strain += (25.0 - minClearanceInStep) * 0.02;
+                }
+
+                if (next.state.x < targetEndX) {
+                    const StateKey key = makeStateKey(next.state);
+                    auto& entries = visited[key];
+                    bool dominated = false;
+                    for (const auto& existing : entries) {
+                        // Only prune when existing is at least as cheap AND at least as far in X.
+                        if (existing.inputs <= next.inputs && existing.x >= next.state.x - 1e-6) {
+                            dominated = true;
+                            break;
+                        }
+                    }
+                    if (dominated) {
+                        continue;
+                    }
+
+                    constexpr size_t kMaxBucketEntries = 3;
+                    if (entries.size() < kMaxBucketEntries) {
+                        entries.push_back(BucketEntry{next.inputs, next.state.x});
+                    } else {
+                        auto worstIt = std::max_element(entries.begin(), entries.end(),
+                            [](const BucketEntry& a, const BucketEntry& b) {
+                                return (a.inputs != b.inputs) ? (a.inputs < b.inputs) : (a.x > b.x);
+                            });
+                        if (next.inputs < worstIt->inputs ||
+                            (next.inputs == worstIt->inputs && next.state.x > worstIt->x)) {
+                            *worstIt = BucketEntry{next.inputs, next.state.x};
+                        }
+                    }
+                }
+
+                open.push(std::move(next));
+            }
         }
-        haveSuccess = false;
+
+        if (passFound) {
+            passLog << "[" << maxInputs << ": " << passWinner.inputs << " inputs] ";
+            bestInputs = passWinner.inputs;
+            bestRoute = BeamBranch{
+                .state = passWinner.state,
+                .strain = passWinner.strain,
+                .clickCount = passWinner.clickCount,
+                .collectedCoin = passWinner.collectedCoin,
+                .usedTriggerBypass = passWinner.usedTriggerBypass,
+                .timeline = std::move(passWinner.timeline),
+                .inputWindows = std::move(passWinner.inputWindows)
+            };
+            haveBest = true;
+        } else {
+            passLog << "[" << maxInputs << ": none] ";
+            if (haveBest) {
+                break; // Keep tighter previous pass route
+            }
+        }
     }
 
     if (!haveBest) {
         summary.status = AnalysisStatus::ImpossibleOrNoPathFound;
         std::ostringstream oss;
-        oss << "No route found by restart search (attempts=" << totalAttempts
+        oss << "No route found by best-first search (expansions=" << totalExpansions
             << ", furthest X=" << static_cast<int>(furthestX)
             << "/" << static_cast<int>(targetEndX) << ").";
         summary.statusMessage = oss.str();
@@ -1093,18 +1260,20 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     }
 
     std::vector<BeamBranch> paths;
-    paths.push_back(std::move(bestOutcome.branch));
+    paths.push_back(std::move(bestRoute));
     annotateReachability(summary, paths, maxBorderW);
 
-    const BeamBranch& route = paths.front();
+    BeamBranch& route = paths.front();
     summary.status = AnalysisStatus::Ok;
     {
         std::ostringstream oss;
-        oss << "Level solved by restart search (inputs=" << geodan::pathfinder::countInputs(bestRoute)
-            << ", passes " << passLog.str() << "attempts=" << totalAttempts << ").";
+        oss << "Level solved by best-first search (inputs=" << bestInputs
+            << ", passes " << passLog.str()
+            << "expansions=" << totalExpansions << ").";
         summary.statusMessage = oss.str();
     }
-    summary.candidatePaths.push_back(CandidatePath{
+
+    CandidatePath candidate{
         .pathId = 0,
         .reachesEnd = true,
         .collectsCoin = route.collectedCoin,
@@ -1113,9 +1282,11 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
         .totalStrain = route.strain,
         .peakCps = 0.0,
         .averageCps = 0.0,
-        .timeline = route.timeline,
-        .inputWindows = route.inputWindows
-    });
+        .timeline = std::move(route.timeline),
+        .inputWindows = std::move(route.inputWindows)
+    };
+    computeCpsMetrics(candidate);
+    summary.candidatePaths.push_back(std::move(candidate));
 }
 
 void PhysicsEngine::solveLevel(
