@@ -41,7 +41,7 @@ The README's claim of 608 `.h` and 608 `.cpp` files under `src/` checks out.
 
 ## Progress
 
-**[25 / 1219 files audited]**
+**[29 / 1219 files audited]**
 
 Complete: the three root files, plus `src/Audio/FMODAudioState` (.h/.cpp), `src/Audio/FMODLevelVisualizer` (.h/.cpp), `src/Audio/AudioAssetsBrowser` (.h/.cpp) and `src/Audio/GJSongBrowser` (.h/.cpp), `src/Audio/MusicBrowser` (.h/.cpp) and `src/Audio/SFXBrowser` (.h/.cpp).
 
@@ -87,6 +87,11 @@ These affect more than one file and are listed here once.
     - `TextArea::create` takes an `int` as its last argument. `CommentCell.cpp:281` passes a `CCPoint`, and `AchievementCell.cpp:169` passes `false`.
     - `FLAlertLayer::create` is declared as `(const char* title, const std::string* desc, const char* btn)`. `CommentCell.cpp:453` passes `this` as its first argument.
 17. **Virtual-dispatch mismatches.** `LikeItemDelegate::likedItem` is not virtual (`Delegates/LikeItemDelegate.h:7`), yet `CommentCell` marks its version `virtual … override`. `CustomSongCell::loadFromObject` is not virtual (`CustomSongCell.h:15`), yet `CustomMusicCell` marks its version `override`. See the `CommentCell` section for the runtime effect of the first.
+18. **Delegate headers are broken or incomplete.**
+    - `Delegates/CustomSFXDelegate.h` (16 lines) contains method definitions (`int CustomSFXDelegate::getActiveSFXID()`, `overridePlaySFX`, `sfxObjectSelected`), no class declaration, and a self-include with no include guard. Its content looks like the `.cpp`. `Delegates/CustomSFXDelegate.cpp` also exists. The `Delegates` batch will check both.
+    - `Delegates/CustomSongDelegate.h` declares `getActiveSongID` and `songIDChanged` without `virtual`. It does not declare `getLevelSettings` or `getSongFileName`, which `CustomSongCell` marks `override`.
+    - `Delegates/TableViewCellDelegate.h` declares `getCellDelegateType`, `getSelectedCellIdx` and `shouldSnapToSelected` as virtual. It does not declare `cellPerformedAction`, which `CustomSFXCell.cpp:67` and `CustomSongCell.cpp:117` call.
+19. **`updateBGColor` is marked `override` in three cell classes.** `CustomSFXCell.h:16`, `CustomSongCell.h:17` and `CustomMusicCell.h:14` all use it. No base in the repo (`TableViewCell`, `CCLayer`, or any delegate header) declares `updateBGColor` as virtual. Other cells declare it without `override` (`AchievementCell.h:17`, `LevelCell.h:25`), so the keyword is probably the reconstruction error.
 
 **Checked and correct:** `CustomListView::create(entries, type, height, width)` takes height before width. `AudioAssetsBrowser::setupList` passes `220, 340`, which is correct for that signature. This was flagged as a possible mismatch during review and then resolved.
 
@@ -532,10 +537,53 @@ Sizes: `AchievementCell.cpp` 226 lines, `ArtistCell.cpp` 150, `CommentCell.cpp` 
 
 **Noted while checking, for the `SongInfoObject` batch.** `SongInfoObject::copyValues()` (`Models/SongInfoObject.cpp:28–38`) assigns each field to itself, for example `m_youtubeChannel = m_youtubeChannel`. These are no-ops. The source the copy was meant to read from is not in scope here.
 
+### src/Cells: CustomSFXCell, CustomSongCell (.h, .cpp): complete
+
+Sizes: `CustomSFXCell.cpp` 116 lines and `.h` 27; `CustomSongCell.cpp` 140 and `.h` 31. `CustomSFXCell` derives from `TableViewCell` and `CustomSFXDelegate`. `CustomSongCell` derives from `TableViewCell` and `CustomSongDelegate`. The delegate headers are covered by issue 18.
+
+**`CustomSFXCell` (.h, .cpp)**
+
+*High*
+1. **`create` drops its arguments and cannot compile** (lines 6–16). This is the same pattern as `AchievementCell` and `CustomMusicCell`: `new CustomSFXCell()` with no default constructor, and `identifier`, `width` and `height` are unused.
+2. **The base class `CustomSFXDelegate` is not declared** in its header (issue 18). `sfxObjectSelected` (line 63) is marked `override` and cannot resolve.
+3. **`cellPerformedAction` is not declared** on `TableViewCellDelegate`, but line 67 calls it through a `TableViewCellDelegate*` (issue 18).
+
+*Medium*
+4. **Unchecked pointers.** `sfxObjectSelected` (line 65) and `getActiveSFXID` (line 77) dereference `m_tableView` without a check. `shouldReload` (line 72) dereferences `m_sfxObject`, which is null until `loadFromObject` runs. The only assignment to `m_tableView` in the repo is `BoomListView.cpp:27`.
+5. **`updateBGColor` is marked `override`** (header line 16). Issue 19.
+
+*Low*
+6. `sfxObjectSelected` ignores its `object` argument (line 63) and sends `m_listType` as the list type. `init` sets `m_listType` to 0, so the action always carries 0 unless something else sets it. Check that.
+7. Non-compact mode never highlights the selected SFX (lines 87–90). Only compact mode does (lines 91–101). Check whether that is intended.
+8. `draw` (lines 31–41) is identical to `CustomSongCell::draw` and `AchievementCell::draw`. It could move to `TableViewCell`.
+
+**`CustomSongCell` (.h, .cpp)**
+
+*High*
+1. **`create` drops its arguments and cannot compile** (lines 8–18). Same pattern as above.
+2. **`isMusicPlaying` is called with a path** (line 88). `onDelete` passes a `std::string` to `FMODAudioEngine::sharedEngine()->isMusicPlaying(path)`. The declaration is `bool isMusicPlaying(int musicID)` (`FMODAudioEngine.h:78`). That is a compile error, and the intended check never runs. The fix is to look up the song's music ID and pass that (see issue 9).
+3. **Deleting one song stops all music.** Even with the argument fixed, line 90 calls `stopAllMusic(true)`. That stops every music channel and clears all of `m_fmodMusic` (`FMODAudioEngine.cpp:784–806`), including the menu music. Only the song being deleted should stop, through `stopAndRemoveMusic(id)` (`FMODAudioEngine.h:59`).
+4. **Deletion has no confirmation.** `onDelete` (lines 81–98) removes the song's files immediately. `CommentCell` asks for confirmation before a destructive action (`CommentCell.cpp:451–461`), so the two are inconsistent. Add a confirmation step, or confirm that the immediate delete is intended.
+5. **`cellPerformedAction` is not declared** (issue 18). `songIDChanged` (line 117) passes the magic value `15`, which this file does not define.
+6. **Delegate interface does not resolve** (issue 18). `songIDChanged`, `getLevelSettings` and `getSongFileName` are marked `override` (`CustomSongCell.h:20, 23, 24`). The base declares `songIDChanged` non-virtual, and it does not declare `getLevelSettings` or `getSongFileName` at all. `LevelSettingsObject` (line 23) is also not declared in this header or in any header it includes. `Models/LevelSettingsObject.h` is never included.
+
+*Medium*
+7. **Unchecked `m_tableView` dereferences** at lines 97, 107 and 115 (`deleteTableViewCell`, `getActiveSongID`, `songIDChanged`). This is the same risk as in `CustomSFXCell`.
+8. **`shouldReload`** (line 102) dereferences `m_songInfoObject`, which is null until `loadFromObject` runs.
+9. **Stub implementations of the delegate interface.** `getLevelSettings` (lines 120–123) returns `nullptr`, and `getSongFileName` (lines 125–128) returns `""`. Any caller that treats these as real values will fail on this cell. I have not checked the callers.
+10. **`updateBGColor` is marked `override`** (header line 17). Issue 19.
+11. **`songIDChanged` ignores its `id` argument** (line 113). It sends list action `15` for every song.
+
+*Low*
+12. **`CCMenu::create(deleteBtn, nullptr)` (line 74)** passes `nullptr` as the variadic terminator. Cocos2d expects `NULL`. Passing `nullptr` through `...` is undefined behaviour in C++.
+13. **Shadowed members.** `m_songInfoObject` and `m_selected` are protected here, and `CustomMusicCell` redeclares both (issue 14). Methods that `CustomMusicCell` inherits from this class read the base copies.
+
+**Integrity.** `TableViewCellDelegate.h` is complete for what it declares, but it lacks `cellPerformedAction`. `CustomSongDelegate.h` is a complete class, but its methods are non-virtual and two of them are missing (issue 18). `CustomSFXDelegate.h` is not a valid header (issue 18). The `Delegates` batch will record the `.cpp` files for both delegates.
+
 ---
 
 ## Tracker
 
-- **Progress:** `[25 / 1219 files audited]`
-- **Completed directories:** `src/Audio` (14 of 14). Root complete. `src/Cells`: 8 of 46 (`AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell`, .h and .cpp).
-- **Next queued batch:** `src/Cells/CustomSFXCell` (.h and .cpp), `src/Cells/CustomSongCell` (.h and .cpp), then the next files in manifest order, 8 in total.
+- **Progress:** `[29 / 1219 files audited]`
+- **Completed directories:** `src/Audio` (14 of 14). Root complete. `src/Cells`: 12 of 46 (`AchievementCell`, `ArtistCell`, `CommentCell`, `CustomMusicCell`, `CustomSFXCell`, `CustomSongCell`, .h and .cpp).
+- **Next queued batch:** the next files in manifest order after `src/Cells/CustomSongCell.h`, 8 files. Use `/home/claude/iartie/manifest.txt` to pick them up.
