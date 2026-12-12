@@ -1056,23 +1056,36 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
         return geodan::pathfinder::AttemptResult{false, o.deathIndex};
     };
 
-    // Least-effort route: raise the press budget until a route survives. The first budget
-    // that finds one gives the route with the fewest presses (within the search order).
-    geodan::pathfinder::RestartSearchResult search;
+    // Input passes: search with each budget in turn. Each pass keeps the route it finds, and a
+    // pass that finds nothing leaves the previous route in place.
+    std::vector<uint8_t> bestRoute;
+    ReplayOutcome bestOutcome;
+    bool haveBest = false;
     size_t attemptsLeft = params.maxRestartAttempts;
-    for (size_t budget = 0; budget <= params.maxPresses && attemptsLeft > 0; ++budget) {
-        search = geodan::pathfinder::searchWithRestarts(maxDecisions, sim, attemptsLeft, budget);
-        attemptsLeft -= std::min(attemptsLeft, search.attempts);
-        if (search.found) {
+    size_t totalAttempts = 0;
+    std::ostringstream passLog;
+    for (uint32_t budget : params.inputPasses) {
+        if (attemptsLeft == 0) break;
+        geodan::pathfinder::RestartSearchResult pass =
+            geodan::pathfinder::searchWithRestarts(maxDecisions, sim, attemptsLeft, budget);
+        attemptsLeft -= std::min(attemptsLeft, pass.attempts);
+        totalAttempts += pass.attempts;
+        if (pass.found && haveSuccess) {
+            bestRoute = pass.path;
+            bestOutcome = std::move(success);
+            haveBest = true;
+            passLog << "[" << budget << ": " << geodan::pathfinder::countPresses(pass.path) << " inputs] ";
+        } else {
+            passLog << "[" << budget << ": none] ";
             break;
         }
+        haveSuccess = false;
     }
 
-    if (!search.found || !haveSuccess) {
+    if (!haveBest) {
         summary.status = AnalysisStatus::ImpossibleOrNoPathFound;
         std::ostringstream oss;
-        oss << "No route found by restart search (attempts=" << search.attempts
-            << ", impossible marks=" << search.impossibleMarks
+        oss << "No route found by restart search (attempts=" << totalAttempts
             << ", furthest X=" << static_cast<int>(furthestX)
             << "/" << static_cast<int>(targetEndX) << ").";
         summary.statusMessage = oss.str();
@@ -1080,15 +1093,15 @@ void solveWithRestartSearch(HitboarderSummary& summary, const SimulationParams& 
     }
 
     std::vector<BeamBranch> paths;
-    paths.push_back(std::move(success.branch));
+    paths.push_back(std::move(bestOutcome.branch));
     annotateReachability(summary, paths, maxBorderW);
 
     const BeamBranch& route = paths.front();
     summary.status = AnalysisStatus::Ok;
     {
         std::ostringstream oss;
-        oss << "Level solved by restart search (presses=" << geodan::pathfinder::countPresses(search.path)
-            << ", attempts=" << search.attempts << ").";
+        oss << "Level solved by restart search (inputs=" << geodan::pathfinder::countPresses(bestRoute)
+            << ", passes " << passLog.str() << "attempts=" << totalAttempts << ").";
         summary.statusMessage = oss.str();
     }
     summary.candidatePaths.push_back(CandidatePath{
