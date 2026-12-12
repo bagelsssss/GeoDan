@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -134,6 +136,87 @@ struct AABB {
     }
 };
 
+
+enum class MinkowskiLayer : uint8_t {
+    RedLethal = 0,       // Expanded spikes, saws, and inner/side/bottom lethal cores of solid blocks
+    BlueLandingCap,      // Top landing surface (or bottom when gravity-inverted) of solids/slopes/platforms
+    BlueCeilingCap,      // Ceiling surface for Ship/Ball/UFO/Spider/Wave or inverted-gravity landing
+    GreenInteractive     // Expanded activation zone for portals, orbs, and pads
+};
+
+struct Vec2d {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct MinkowskiHull {
+    MinkowskiLayer layer = MinkowskiLayer::RedLethal;
+    int32_t sourceObjectId = 0;
+    uint32_t sourceObjectIndex = 0;
+    AABB boundingBox{};
+    std::vector<Vec2d> vertices; // Convex CCW polygon in GD world coordinates
+};
+
+[[nodiscard]] inline bool pointInConvexHull(const MinkowskiHull& hull, double px, double py) noexcept {
+    if (px < hull.boundingBox.minX || px > hull.boundingBox.maxX ||
+        py < hull.boundingBox.minY || py > hull.boundingBox.maxY) {
+        return false;
+    }
+    const size_t n = hull.vertices.size();
+    if (n < 3) return false;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec2d& a = hull.vertices[i];
+        const Vec2d& b = hull.vertices[(i + 1) % n];
+        const double cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+        if (cross < -1e-7) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool segmentIntersectsConvexHull(
+    const MinkowskiHull& hull,
+    double x0, double y0,
+    double x1, double y1
+) noexcept {
+    const double segMinX = std::min(x0, x1);
+    const double segMaxX = std::max(x0, x1);
+    const double segMinY = std::min(y0, y1);
+    const double segMaxY = std::max(y0, y1);
+    if (segMaxX < hull.boundingBox.minX || segMinX > hull.boundingBox.maxX ||
+        segMaxY < hull.boundingBox.minY || segMinY > hull.boundingBox.maxY) {
+        return false;
+    }
+    if (pointInConvexHull(hull, x0, y0) || pointInConvexHull(hull, x1, y1)) {
+        return true;
+    }
+    const size_t n = hull.vertices.size();
+    if (n < 3) return false;
+    const double dx = x1 - x0;
+    const double dy = y1 - y0;
+    double tEnter = 0.0;
+    double tLeave = 1.0;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec2d& a = hull.vertices[i];
+        const Vec2d& b = hull.vertices[(i + 1) % n];
+        const double nx = b.y - a.y;
+        const double ny = -(b.x - a.x);
+        const double num = nx * (a.x - x0) + ny * (a.y - y0);
+        const double den = nx * dx + ny * dy;
+        if (std::abs(den) < 1e-9) {
+            if (num < 0.0) return false;
+        } else {
+            const double t = num / den;
+            if (den < 0.0) {
+                if (t > tEnter) tEnter = t;
+            } else {
+                if (t < tLeave) tLeave = t;
+            }
+            if (tEnter > tLeave) return false;
+        }
+    }
+    return tEnter <= tLeave;
+}
+
 struct BorderBox {
     uint32_t objectIndex = 0;
     int32_t objectId = 0;
@@ -144,6 +227,8 @@ struct BorderBox {
     bool isInvisibleOrAlphaZero = false;
     bool isReachable = false;
     double minPlayerClearance = 1e9;
+    std::vector<MinkowskiHull> normalHulls;
+    std::vector<MinkowskiHull> miniHulls;
 };
 
 struct PortalObject {
@@ -152,6 +237,8 @@ struct PortalObject {
     PortalKind kind = PortalKind::None;
     AABB bounds{};
     int32_t linkId = 0;
+    std::vector<MinkowskiHull> normalHulls;
+    std::vector<MinkowskiHull> miniHulls;
 };
 
 struct InteractiveObject {
@@ -162,6 +249,8 @@ struct InteractiveObject {
     int32_t targetGroupId = 0;
     int32_t triggerDurationMs = 0;
     double triggerAlpha = 1.0;
+    std::vector<MinkowskiHull> normalHulls;
+    std::vector<MinkowskiHull> miniHulls;
     double moveDx = 0.0;
     double moveDy = 0.0;
     bool toggleActivate = true;
@@ -299,6 +388,7 @@ struct LiveSimulationSnapshot {
     std::vector<BorderBox> visibleBorders;
     std::vector<PortalObject> visiblePortals;
     std::vector<InteractiveObject> visibleInteractives;
+    std::vector<MinkowskiHull> visibleHulls;
 };
 
 } // namespace geodan::hitboarder

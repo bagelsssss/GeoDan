@@ -462,99 +462,76 @@ void GeoDanPopup::update(float dt) {
                     );
                 }
 
-                // 3. Portals
-                for (const auto& portal : snap.visiblePortals) {
-                    drawBox(
-                        portal.bounds,
-                        ccc4f(0.20f, 0.85f, 0.45f, 0.20f),
-                        ccc4f(0.30f, 0.95f, 0.55f, 0.75f),
-                        0.75f
+                // 3. Precomputed Minkowski Hitborders (Red lethal, Blue landing/ceiling caps, Green interactives)
+                auto clampPt = [&](double wx, double wy) -> CCPoint {
+                    return toScreen(wx, wy);
+                };
+
+                for (const auto& hull : snap.visibleHulls) {
+                    if (hull.boundingBox.maxX < viewMinX || hull.boundingBox.minX > viewMaxX ||
+                        hull.boundingBox.maxY < viewMinY || hull.boundingBox.minY > viewMaxY) {
+                        continue;
+                    }
+                    if (hull.vertices.size() < 3) continue;
+
+                    std::vector<CCPoint> poly;
+                    poly.reserve(hull.vertices.size());
+                    for (const auto& v : hull.vertices) {
+                        poly.push_back(clampPt(v.x, v.y));
+                    }
+
+                    ccColor4F fill{0.18f, 0.58f, 1.0f, 0.34f};
+                    ccColor4F edge{0.35f, 0.80f, 1.0f, 0.95f};
+                    float edgeW = 0.80f;
+
+                    if (hull.layer == hitboarder::MinkowskiLayer::RedLethal) {
+                        fill = ccc4f(0.95f, 0.16f, 0.20f, 0.36f);
+                        edge = ccc4f(1.0f, 0.28f, 0.32f, 0.96f);
+                        edgeW = 0.90f;
+                    } else if (hull.layer == hitboarder::MinkowskiLayer::GreenInteractive) {
+                        fill = ccc4f(0.18f, 0.92f, 0.42f, 0.24f);
+                        edge = ccc4f(0.30f, 1.0f, 0.55f, 0.90f);
+                        edgeW = 0.75f;
+                    }
+
+                    m_liveGraphNode->drawPolygon(poly.data(), static_cast<unsigned int>(poly.size()), fill, edgeW, edge);
+                }
+
+                // 4. Active Beam Search Ghost Points
+                for (const auto& ghost : snap.ghostBranches) {
+                    m_liveGraphNode->drawDot(
+                        toScreen(ghost.x, ghost.y),
+                        1.1f,
+                        ccc4f(1.0f, 0.92f, 0.35f, 0.28f)
                     );
                 }
 
-                // 4. Orbs, Pads & Coins
-                for (const auto& obj : snap.visibleInteractives) {
-                    const bool isCoin = (obj.kind == hitboarder::InteractiveKind::SecretOrUserCoin);
-                    drawBox(
-                        obj.bounds,
-                        isCoin ? ccc4f(1.0f, 0.85f, 0.15f, 0.48f) : ccc4f(1.0f, 0.90f, 0.25f, 0.32f),
-                        isCoin ? ccc4f(1.0f, 0.92f, 0.30f, 0.95f) : ccc4f(1.0f, 0.55f, 0.90f, 0.88f),
-                        0.75f
+                // 5. Lead Player Yellow Trajectory Line + Input Vertex Dots
+                for (size_t i = 0; i + 1 < snap.trail.size(); ++i) {
+                    const CCPoint pA = toScreen(snap.trail[i].x, snap.trail[i].y);
+                    const CCPoint pB = toScreen(snap.trail[i + 1].x, snap.trail[i + 1].y);
+                    m_liveGraphNode->drawSegment(
+                        pA,
+                        pB,
+                        1.35f,
+                        ccc4f(1.0f, 0.90f, 0.15f, 0.95f)
                     );
-                }
-
-                // 5. Solid & Lethal BorderBoxes (Hitboarders)
-                for (const auto& border : snap.visibleBorders) {
-                    if (border.kind == hitboarder::BorderKind::RedLethal) {
-                        drawBox(
-                            border.bounds,
-                            ccc4f(0.95f, 0.18f, 0.22f, 0.38f),
-                            ccc4f(1.0f, 0.28f, 0.32f, 0.95f),
-                            0.85f
-                        );
-                    } else if (border.kind == hitboarder::BorderKind::BluePassablePlatform) {
-                        drawBox(
-                            border.bounds,
-                            ccc4f(0.25f, 0.75f, 0.95f, 0.14f),
-                            ccc4f(0.45f, 0.85f, 1.0f, 0.65f),
-                            0.65f
-                        );
-                    } else {
-                        drawBox(
-                            border.bounds,
-                            ccc4f(0.18f, 0.55f, 0.95f, 0.28f),
-                            ccc4f(0.35f, 0.78f, 1.0f, 0.88f),
-                            0.80f
-                        );
+                    if (snap.trail[i].clickedThisTick) {
+                        m_liveGraphNode->drawDot(pA, 1.6f, ccc4f(1.0f, 0.98f, 0.55f, 1.0f));
                     }
                 }
 
-                // 6. Active Beam Search Ghost Branches
-                for (const auto& ghost : snap.ghostBranches) {
-                    drawBox(
-                        ghost.outerHitbox(),
-                        ccc4f(0.35f, 0.90f, 1.0f, 0.08f),
-                        ccc4f(0.35f, 0.90f, 1.0f, 0.34f),
-                        0.55f
-                    );
-                }
-
-                // 7. Lead Player Trajectory Trail
-                for (size_t i = 0; i + 1 < snap.trail.size(); ++i) {
-                    m_liveGraphNode->drawSegment(
-                        toScreen(snap.trail[i].x, snap.trail[i].y),
-                        toScreen(snap.trail[i + 1].x, snap.trail[i + 1].y),
-                        1.2f,
-                        ccc4f(0.45f, 1.0f, 0.75f, 0.82f)
-                    );
-                }
-
-                // 8. Lead Player Outer Hitbox (Green) + Inner Solid Core (Red)
-                drawBox(
-                    snap.leadPlayer.outerHitbox(),
-                    ccc4f(0.15f, 0.95f, 0.35f, 0.42f),
-                    ccc4f(0.25f, 1.0f, 0.45f, 1.0f),
-                    1.15f
+                // 6. Lead Player Center Point (Green)
+                m_liveGraphNode->drawDot(
+                    toScreen(snap.leadPlayer.x, snap.leadPlayer.y),
+                    2.4f,
+                    ccc4f(0.20f, 1.0f, 0.45f, 1.0f)
                 );
-                drawBox(
-                    snap.leadPlayer.innerSolidHitbox(),
-                    ccc4f(1.0f, 0.20f, 0.25f, 0.82f),
-                    ccc4f(1.0f, 0.35f, 0.35f, 1.0f),
-                    0.85f
-                );
-
                 if (snap.leadPlayer.isDual) {
-                    drawBox(
-                        snap.leadPlayer.dualOuterHitbox(),
-                        ccc4f(0.25f, 0.85f, 1.0f, 0.38f),
-                        ccc4f(0.40f, 0.92f, 1.0f, 1.0f),
-                        1.0f
-                    );
-                    drawBox(
-                        snap.leadPlayer.dualInnerHitbox(),
-                        ccc4f(1.0f, 0.20f, 0.25f, 0.82f),
-                        ccc4f(1.0f, 0.35f, 0.35f, 1.0f),
-                        0.85f
+                    m_liveGraphNode->drawDot(
+                        toScreen(snap.leadPlayer.x, snap.leadPlayer.dualY),
+                        2.2f,
+                        ccc4f(0.35f, 0.90f, 1.0f, 1.0f)
                     );
                 }
             }

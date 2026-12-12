@@ -42,6 +42,7 @@ Status key:
 
 | Commit SHA | Branch | Agent / Author | Linked Bugs | Summary |
 |---|---|---|---|---|
+| `e968c13` | `gemini-implementation/calculation-rewrite` | Gemini / bagelsssss | `BUG-015`, `BUG-025`, `BUG-026` | Strip decoration/visual triggers in `LevelParser`, precompute normal/mini Red/Blue/Green Minkowski hitborders, evaluate swept hull collisions in `PhysicsEngine`, and render center-point yellow trajectory + Minkowski hulls in `GeoDanPopup` (`kAlgorithmVersion = 10`). |
 | `8d0a8c5` | `claude-workflow/master` | Claude / cherry-pick of `492d2e4` | `BUG-026` | Hazard and solid ID reclassification (`243`/`244` out of solid; `61`, `363–368`, `667` to hazards); `kAlgorithmVersion` 7→8. Not verified on regression levels |
 | `c166b08` | `claude-implementation/bug-fix-027-test` | Claude | `BUG-026` | Test branch for in-game testing; contains `492d2e4` (BUG-026) and BUGLOG entry |
 | `15a765c` | `claude-implementation/gemini-merge-gamemode-fixes` | Claude / merge | `BUG-025`, `BUG-026`, `BUG-027` | Updated bug log: decorative IDs fixed (`BUG-025`); hazard IDs (`BUG-026`) and Blast maze (`BUG-027`) open |

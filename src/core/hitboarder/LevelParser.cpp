@@ -252,6 +252,187 @@ InteractiveKind mapInteractiveId(int32_t id) noexcept {
     }
 }
 
+
+constexpr double kPi = 3.14159265358979323846;
+
+Vec2d rotatePoint(Vec2d p, double deg) noexcept {
+    const double rad = -deg * (kPi / 180.0);
+    const double c = std::cos(rad);
+    const double s = std::sin(rad);
+    return Vec2d{p.x * c - p.y * s, p.x * s + p.y * c};
+}
+
+MinkowskiHull computeMinkowskiSumBox(
+    const std::vector<Vec2d>& shapeVerts,
+    double halfW,
+    double halfH,
+    MinkowskiLayer layer,
+    int32_t objId,
+    uint32_t objIndex
+) {
+    std::vector<Vec2d> pts;
+    pts.reserve(shapeVerts.size() * 4);
+    const double ox[4] = {-halfW, halfW, halfW, -halfW};
+    const double oy[4] = {-halfH, -halfH, halfH, halfH};
+    for (const auto& v : shapeVerts) {
+        for (int k = 0; k < 4; ++k) {
+            pts.push_back(Vec2d{v.x + ox[k], v.y + oy[k]});
+        }
+    }
+
+    std::sort(pts.begin(), pts.end(), [](const Vec2d& a, const Vec2d& b) {
+        return (a.x < b.x - 1e-7) || (std::abs(a.x - b.x) <= 1e-7 && a.y < b.y);
+    });
+    pts.erase(std::unique(pts.begin(), pts.end(), [](const Vec2d& a, const Vec2d& b) {
+        return std::abs(a.x - b.x) <= 1e-7 && std::abs(a.y - b.y) <= 1e-7;
+    }), pts.end());
+
+    auto cross = [](const Vec2d& o, const Vec2d& a, const Vec2d& b) noexcept {
+        return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    };
+
+    std::vector<Vec2d> hull;
+    hull.reserve(pts.size() * 2);
+    for (const auto& p : pts) {
+        while (hull.size() >= 2 && cross(hull[hull.size() - 2], hull.back(), p) <= 1e-7) {
+            hull.pop_back();
+        }
+        hull.push_back(p);
+    }
+    const size_t lowerSize = hull.size();
+    for (size_t i = pts.size(); i > 0; --i) {
+        const auto& p = pts[i - 1];
+        while (hull.size() > lowerSize && cross(hull[hull.size() - 2], hull.back(), p) <= 1e-7) {
+            hull.pop_back();
+        }
+        hull.push_back(p);
+    }
+    if (!hull.empty()) hull.pop_back();
+
+    AABB box{1e18, 1e18, -1e18, -1e18};
+    for (const auto& v : hull) {
+        box.minX = std::min(box.minX, v.x);
+        box.minY = std::min(box.minY, v.y);
+        box.maxX = std::max(box.maxX, v.x);
+        box.maxY = std::max(box.maxY, v.y);
+    }
+
+    return MinkowskiHull{
+        .layer = layer,
+        .sourceObjectId = objId,
+        .sourceObjectIndex = objIndex,
+        .boundingBox = box,
+        .vertices = std::move(hull)
+    };
+}
+
+std::vector<Vec2d> makeRectPoly(const AABB& b) {
+    return {
+        Vec2d{b.minX, b.minY},
+        Vec2d{b.maxX, b.minY},
+        Vec2d{b.maxX, b.maxY},
+        Vec2d{b.minX, b.maxY}
+    };
+}
+
+bool isCircularSawId(int32_t id) noexcept {
+    return id == 88 || id == 89 || id == 98 ||
+           (id >= 183 && id <= 188) ||
+           (id >= 397 && id <= 399) ||
+           (id >= 678 && id <= 680) ||
+           (id >= 740 && id <= 742) ||
+           (id >= 1705 && id <= 1707);
+}
+
+void buildBorderHullsForScale(BorderBox& b, double outerHalf, double innerHalf, std::vector<MinkowskiHull>& out) {
+    out.clear();
+    if (b.kind == BorderKind::RedLethal) {
+        if (isCircularSawId(b.objectId)) {
+            const double cx = b.bounds.centerX();
+            const double cy = b.bounds.centerY();
+            const double r = 0.5 * std::max(b.bounds.width(), b.bounds.height());
+            std::vector<Vec2d> circle;
+            circle.reserve(16);
+            for (int k = 0; k < 16; ++k) {
+                const double theta = (2.0 * kPi * k) / 16.0;
+                circle.push_back(Vec2d{cx + r * std::cos(theta), cy + r * std::sin(theta)});
+            }
+            out.push_back(computeMinkowskiSumBox(circle, outerHalf, outerHalf, MinkowskiLayer::RedLethal, b.objectId, b.objectIndex));
+        } else {
+            const double cx = b.bounds.centerX();
+            const double cy = b.bounds.centerY();
+            const double hw = 0.5 * b.bounds.width();
+            const double hh = 0.5 * b.bounds.height();
+            Vec2d p0 = rotatePoint(Vec2d{-hw, -hh}, b.rotationDeg);
+            Vec2d p1 = rotatePoint(Vec2d{ hw, -hh}, b.rotationDeg);
+            Vec2d p2 = rotatePoint(Vec2d{ 0.0, hh}, b.rotationDeg);
+            std::vector<Vec2d> tri = {
+                Vec2d{cx + p0.x, cy + p0.y},
+                Vec2d{cx + p1.x, cy + p1.y},
+                Vec2d{cx + p2.x, cy + p2.y}
+            };
+            out.push_back(computeMinkowskiSumBox(tri, outerHalf, outerHalf, MinkowskiLayer::RedLethal, b.objectId, b.objectIndex));
+        }
+        return;
+    }
+
+    if (b.kind == BorderKind::BluePassablePlatform) {
+        AABB topEdge{b.bounds.minX, b.bounds.maxY - 2.0, b.bounds.maxX, b.bounds.maxY};
+        out.push_back(computeMinkowskiSumBox(makeRectPoly(topEdge), outerHalf, outerHalf, MinkowskiLayer::BlueLandingCap, b.objectId, b.objectIndex));
+        return;
+    }
+
+    if (b.kind == BorderKind::BlueSlope) {
+        int32_t rot = static_cast<int32_t>(std::round(b.rotationDeg)) % 360;
+        if (rot < 0) rot += 360;
+        std::vector<Vec2d> tri;
+        if (rot == 90) {
+            tri = {{b.bounds.minX, b.bounds.maxY}, {b.bounds.minX, b.bounds.minY}, {b.bounds.maxX, b.bounds.minY}};
+        } else if (rot == 180) {
+            tri = {{b.bounds.minX, b.bounds.maxY}, {b.bounds.maxX, b.bounds.minY}, {b.bounds.maxX, b.bounds.maxY}};
+        } else if (rot == 270) {
+            tri = {{b.bounds.minX, b.bounds.minY}, {b.bounds.maxX, b.bounds.maxY}, {b.bounds.minX, b.bounds.maxY}};
+        } else {
+            tri = {{b.bounds.minX, b.bounds.minY}, {b.bounds.maxX, b.bounds.minY}, {b.bounds.maxX, b.bounds.maxY}};
+        }
+        const MinkowskiLayer capLayer = (rot == 180 || rot == 270)
+            ? MinkowskiLayer::BlueCeilingCap
+            : MinkowskiLayer::BlueLandingCap;
+        out.push_back(computeMinkowskiSumBox(tri, outerHalf, outerHalf, capLayer, b.objectId, b.objectIndex));
+        out.push_back(computeMinkowskiSumBox(tri, innerHalf, innerHalf, MinkowskiLayer::RedLethal, b.objectId, b.objectIndex));
+        return;
+    }
+
+    AABB topCap{b.bounds.minX, b.bounds.maxY - 2.5, b.bounds.maxX, b.bounds.maxY};
+    AABB botCap{b.bounds.minX, b.bounds.minY, b.bounds.maxX, b.bounds.minY + 2.5};
+    out.push_back(computeMinkowskiSumBox(makeRectPoly(topCap), outerHalf, outerHalf, MinkowskiLayer::BlueLandingCap, b.objectId, b.objectIndex));
+    out.push_back(computeMinkowskiSumBox(makeRectPoly(botCap), outerHalf, outerHalf, MinkowskiLayer::BlueCeilingCap, b.objectId, b.objectIndex));
+    out.push_back(computeMinkowskiSumBox(makeRectPoly(b.bounds), innerHalf, innerHalf, MinkowskiLayer::RedLethal, b.objectId, b.objectIndex));
+}
+
+void buildMinkowskiHulls(HitboarderSummary& summary) {
+    for (auto& b : summary.borders) {
+        buildBorderHullsForScale(b, 15.0, 4.5, b.normalHulls);
+        buildBorderHullsForScale(b, 9.0, 2.7, b.miniHulls);
+    }
+    for (auto& p : summary.portals) {
+        auto poly = makeRectPoly(p.bounds);
+        p.normalHulls = {computeMinkowskiSumBox(poly, 15.0, 15.0, MinkowskiLayer::GreenInteractive, p.objectId, p.objectIndex)};
+        p.miniHulls   = {computeMinkowskiSumBox(poly, 9.0, 9.0, MinkowskiLayer::GreenInteractive, p.objectId, p.objectIndex)};
+    }
+    for (auto& obj : summary.interactives) {
+        if (obj.kind == InteractiveKind::Trigger ||
+            obj.kind == InteractiveKind::HBlockModifier ||
+            obj.kind == InteractiveKind::JBlockModifier ||
+            obj.kind == InteractiveKind::DBlockModifier) {
+            continue;
+        }
+        auto poly = makeRectPoly(obj.bounds);
+        obj.normalHulls = {computeMinkowskiSumBox(poly, 15.0, 15.0, MinkowskiLayer::GreenInteractive, obj.objectId, obj.objectIndex)};
+        obj.miniHulls   = {computeMinkowskiSumBox(poly, 9.0, 9.0, MinkowskiLayer::GreenInteractive, obj.objectId, obj.objectIndex)};
+    }
+}
+
 } // namespace
 
 uint64_t LevelParser::computeFNV1a64(std::string_view data) noexcept {
@@ -327,6 +508,7 @@ HitboarderSummary LevelParser::parseRawLevelString(
     std::sort(summary.interactives.begin(), summary.interactives.end(), sortByMinX);
 
     applyModifierBlocks(summary);
+    buildMinkowskiHulls(summary);
     estimateDuration(summary);
 
     summary.status = AnalysisStatus::Ok;
@@ -543,6 +725,9 @@ void LevelParser::classifyObject(
     // 2. Check Interactive Objects (Orbs, Pads, Coins, Modifiers, Triggers)
     InteractiveKind interKind = mapInteractiveId(id);
     if (interKind != InteractiveKind::None) {
+        if (interKind == InteractiveKind::Trigger && id != 901 && id != 1049 && id != 1007 && id != 1268) {
+            return;
+        }
         if (interKind == InteractiveKind::SecretOrUserCoin) {
             outSummary.metadata.coinCount++;
         } else if (interKind == InteractiveKind::Trigger) {

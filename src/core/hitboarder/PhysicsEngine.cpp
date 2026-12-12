@@ -352,6 +352,21 @@ void emitLiveSnapshot(
     );
     snap.visibleInteractives.assign(iBegin, iEnd);
 
+    const bool useMini = lead->state.isMini;
+    auto appendVisibleHulls = [&](const auto& items) {
+        for (const auto& item : items) {
+            const auto& hulls = useMini ? item.miniHulls : item.normalHulls;
+            for (const auto& h : hulls) {
+                if (h.boundingBox.maxX >= viewMinX && h.boundingBox.minX <= viewMaxX) {
+                    snap.visibleHulls.push_back(h);
+                }
+            }
+        }
+    };
+    appendVisibleHulls(snap.visibleBorders);
+    appendVisibleHulls(snap.visiblePortals);
+    appendVisibleHulls(snap.visibleInteractives);
+
     cb(snap);
 }
 
@@ -370,6 +385,7 @@ bool PhysicsEngine::stepTick(
     bool& outCollectedCoin,
     double& outNearestHazardDist
 ) {
+    const double prevX = state.x;
     outTriggeredOrbOrPad = false;
     outCollectedCoin = false;
     outNearestHazardDist = 1e9;
@@ -758,7 +774,17 @@ bool PhysicsEngine::stepTick(
             continue;
         }
 
-        if (newInner.intersects(border.bounds)) {
+        const auto& hulls = state.isMini ? border.miniHulls : border.normalHulls;
+        bool checkedRedHull = false;
+        for (const auto& hull : hulls) {
+            if (hull.layer == MinkowskiLayer::RedLethal) {
+                checkedRedHull = true;
+                if (segmentIntersectsConvexHull(hull, prevX, prevY, state.x, state.y)) {
+                    return false;
+                }
+            }
+        }
+        if (!checkedRedHull && newInner.intersects(border.bounds)) {
             return false;
         }
     }
