@@ -53,4 +53,10 @@ else()
         src/core/boarder/BoarderGeometry.cpp
     )
     target_include_directories(geodan-boarder-tests PRIVATE src src/core)
+
+    add_executable(geodan-pathfinder-tests
+        tests/pathfinder_tests.cpp
+        src/core/pathfinder/RestartSearch.cpp
+    )
+    target_include_directories(geodan-pathfinder-tests PRIVATE src src/core)
 endif()
