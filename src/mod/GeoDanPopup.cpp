@@ -415,13 +415,19 @@ void GeoDanPopup::update(float dt) {
                 const double viewMaxY = viewMinY + 290.0;
                 const double viewH = viewMaxY - viewMinY;
 
+                // Points are clamped into the preview rectangle instead of using a clipping node:
+                // nested clipping was leaving the preview blank in game.
                 auto toScreen = [&](double wx, double wy) -> CCPoint {
                     const float sx = graphX + static_cast<float>((wx - viewMinX) / viewW) * graphW;
                     const float sy = graphY + 5.f + static_cast<float>((wy - viewMinY) / viewH) * (graphH - 8.f);
-                    return {sx, sy};
+                    return {
+                        std::clamp(sx, graphX + 1.f, graphX + graphW - 1.f),
+                        std::clamp(sy, graphY + 1.f, graphY + graphH - 1.f)
+                    };
                 };
 
                 auto drawBox = [&](const hitboarder::AABB& box, ccColor4F fill, ccColor4F border, float borderW = 0.8f) {
+                    if (box.maxX < viewMinX || box.minX > viewMaxX || box.maxY < viewMinY || box.minY > viewMaxY) return;
                     CCPoint p0 = toScreen(box.minX, box.minY);
                     CCPoint p1 = toScreen(box.maxX, box.maxY);
                     if (p1.x - p0.x < 1.5f) p1.x = p0.x + 1.5f;
@@ -955,14 +961,12 @@ void GeoDanPopup::rebuildContent(const std::optional<LevelAnalysisResult>& optRe
     m_rightContent->addChild(graphBorder, 4);
 
     if (m_isAnalyzing) {
-        auto stencil = CCLayerColor::create({255, 255, 255, 255}, graphW - 2.f, graphH - 2.f);
-        stencil->setPosition({graphX + 1.f, graphY + 1.f});
-        m_liveClipNode = CCClippingNode::create(stencil);
-        m_liveClipNode->setAlphaThreshold(0.5f);
-        m_rightContent->addChild(m_liveClipNode, 3);
-
-        m_liveGraphNode = CCDrawNode::create();
-        m_liveClipNode->addChild(m_liveGraphNode, 1);
+        // The live preview can be turned off in the mod settings; the status and timer stay on.
+        const bool showLivePreview = Mod::get()->getSettingValue<bool>("show-live-preview");
+        if (showLivePreview) {
+            m_liveGraphNode = CCDrawNode::create();
+            m_rightContent->addChild(m_liveGraphNode, 3);
+        }
 
         m_liveStatusLbl = CCLabelBMFont::create("Stage 1/4: Starting simulation...", "chatFont.fnt");
         m_liveStatusLbl->limitLabelWidth(graphW - 14.f, 0.56f, 0.30f);

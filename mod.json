@@ -138,6 +138,12 @@
 			"name": "Diff Graph Percentage Grid",
 			"description": "Display vertical percentage grid lines across the Diff Graph.",
 			"default": true
+		},
+		"show-live-preview": {
+			"type": "bool",
+			"name": "Live Analysis Preview",
+			"description": "Show the live simulation preview (player, beams, nearby blocks and portals) while a level is being analyzed.",
+			"default": true
 		}
 	}
 }
