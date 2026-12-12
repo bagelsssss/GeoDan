@@ -9,6 +9,7 @@ project(GeoDan VERSION 1.0.0)
 set(GEODAN_CORE_SOURCES
     src/core/audio/AudioAnalyzer.cpp
     src/core/boarder/BoarderGeometry.cpp
+    src/core/gdkernel/GdCubeKernel.cpp
     src/core/pathfinder/RestartSearch.cpp
     src/core/hitboarder/LevelParser.cpp
     src/core/hitboarder/PhysicsEngine.cpp
